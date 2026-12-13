@@ -1,0 +1,268 @@
+//! User configuration, stored as TOML in %APPDATA%\KyoSumiVT\SharkCustom\config.toml.
+//! Keys are in Spanish because the user edits this file by hand.
+
+use serde::Deserialize;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+pub struct Config {
+    pub apariencia: Appearance,
+    pub barra: BarConfig,
+    pub pliegue: PillConfig,
+    pub modo_juego: GameModeConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    /// Accent colour as "#RRGGBB".
+    pub color_acento: String,
+    /// Panel opacity, 40..=100 (percent).
+    pub opacidad: u32,
+    /// Shows a small status dot at the end of the bar (useful while testing game mode).
+    pub mostrar_estado: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BarConfig {
+    /// "izquierda" (vertical, left edge) or "abajo" (horizontal, bottom-left).
+    pub posicion: String,
+    /// Reserves screen space so maximized windows never go under the bar.
+    pub reservar_espacio: bool,
+    /// Pinned apps: paths to .exe or .lnk files. Empty = reuse the Windows taskbar pins.
+    pub apps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct PillConfig {
+    pub mostrar: bool,
+    /// Reserves a thin band at the top of the main monitor so maximized windows
+    /// keep their close/maximize buttons visible.
+    pub reservar_espacio: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GameModeConfig {
+    pub activo: bool,
+    pub espera_entrar_seg: u64,
+    pub espera_salir_seg: u64,
+    /// Extra executables (file names) that always count as games.
+    pub juegos: Vec<String>,
+    /// Executables that never count as games, even fullscreen (browsers, video players).
+    pub no_juegos: Vec<String>,
+    /// Executables that switch SharkCustom to light mode while they are open.
+    pub apps_pesadas: Vec<String>,
+    /// Light mode when another process uses more than this GPU percentage... (0 = off)
+    pub umbral_gpu: u32,
+    /// ...for this many seconds in a row.
+    pub umbral_gpu_seg: u64,
+    /// Hide SharkCustom from screen capture while OBS is open.
+    pub ocultar_en_captura_con_obs: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            color_acento: "#7CC6FE".into(),
+            opacidad: 72,
+            mostrar_estado: true,
+        }
+    }
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            posicion: "izquierda".into(),
+            reservar_espacio: true,
+            apps: Vec::new(),
+        }
+    }
+}
+
+impl Default for PillConfig {
+    fn default() -> Self {
+        Self {
+            mostrar: true,
+            reservar_espacio: true,
+        }
+    }
+}
+
+impl Default for GameModeConfig {
+    fn default() -> Self {
+        Self {
+            activo: true,
+            espera_entrar_seg: 2,
+            espera_salir_seg: 5,
+            juegos: Vec::new(),
+            no_juegos: DEFAULT_NOT_GAMES.iter().map(|s| s.to_string()).collect(),
+            apps_pesadas: DEFAULT_HEAVY.iter().map(|s| s.to_string()).collect(),
+            umbral_gpu: 70,
+            umbral_gpu_seg: 10,
+            ocultar_en_captura_con_obs: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn accent_rgb(&self) -> (f32, f32, f32) {
+        parse_hex(&self.apariencia.color_acento).unwrap_or((0.486, 0.776, 0.996))
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.apariencia.opacidad.clamp(40, 100) as f32 / 100.0
+    }
+
+    pub fn bar_is_vertical(&self) -> bool {
+        !self.barra.posicion.trim().eq_ignore_ascii_case("abajo")
+    }
+
+    /// Loads the config file, creating it with defaults on first run.
+    /// Returns the config and an optional error message to log.
+    pub fn load() -> (Config, Option<String>) {
+        let path = config_path();
+        if !path.exists() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&path, DEFAULT_FILE);
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match toml::from_str::<Config>(&text) {
+                Ok(cfg) => (cfg.normalized(), None),
+                Err(e) => (
+                    Config::default(),
+                    Some(format!(
+                        "config.toml tiene un error, uso los valores por defecto: {e}"
+                    )),
+                ),
+            },
+            Err(e) => (
+                Config::default(),
+                Some(format!("No pude leer config.toml: {e}")),
+            ),
+        }
+    }
+
+    fn normalized(mut self) -> Self {
+        let lower = |v: &mut Vec<String>| v.iter_mut().for_each(|s| *s = s.trim().to_lowercase());
+        lower(&mut self.modo_juego.juegos);
+        lower(&mut self.modo_juego.no_juegos);
+        lower(&mut self.modo_juego.apps_pesadas);
+        self
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("KyoSumiVT").join("SharkCustom")
+}
+
+pub fn config_path() -> PathBuf {
+    data_dir().join("config.toml")
+}
+
+fn parse_hex(s: &str) -> Option<(f32, f32, f32)> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some((
+        ((v >> 16) & 0xff) as f32 / 255.0,
+        ((v >> 8) & 0xff) as f32 / 255.0,
+        (v & 0xff) as f32 / 255.0,
+    ))
+}
+
+const DEFAULT_NOT_GAMES: [&str; 11] = [
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "opera.exe",
+    "opera_gx.exe",
+    "brave.exe",
+    "vlc.exe",
+    "mpc-hc64.exe",
+    "mpv.exe",
+    "potplayermini64.exe",
+    "applicationframehost.exe",
+];
+const DEFAULT_HEAVY: [&str; 6] = [
+    "blender.exe",
+    "resolve.exe",
+    "vrserver.exe",
+    "vrmonitor.exe",
+    "unity.exe",
+    "unrealeditor.exe",
+];
+
+pub const DEFAULT_FILE: &str = r##"# Configuración de SharkCustom (prototipo 0.1)
+# Cambia lo que quieras, guarda y elige "Recargar configuración"
+# en el menú del logo (clic en el botón de arriba de la barra).
+
+[apariencia]
+color_acento = "#7CC6FE"   # color en formato #RRGGBB
+opacidad = 72              # de 40 (muy transparente) a 100 (opaca)
+mostrar_estado = true      # punto al final de la barra: azul = normal, ámbar = ligero
+
+[barra]
+posicion = "izquierda"     # "izquierda" o "abajo"
+reservar_espacio = true    # las ventanas maximizadas no se meten debajo de la barra
+# Apps fijadas: rutas a .exe o accesos directos .lnk.
+# Si lo dejas vacío, se usan las mismas que tienes fijadas en la barra de Windows.
+apps = []
+
+[pliegue]
+mostrar = true             # hora y fecha arriba a la derecha
+reservar_espacio = true    # deja una franja arriba para no tapar los botones de las ventanas maximizadas
+
+[modo_juego]
+activo = true
+espera_entrar_seg = 2      # segundos que tiene que durar la pantalla completa antes de dormirse
+espera_salir_seg = 5       # segundos antes de despertar
+# Programas extra que cuentan como juego (nombre del .exe), por ejemplo "vrchat.exe".
+juegos = []
+# Programas que nunca cuentan como juego aunque estén a pantalla completa.
+no_juegos = ["chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "brave.exe", "vlc.exe", "mpc-hc64.exe", "mpv.exe", "potplayermini64.exe", "applicationframehost.exe"]
+# Programas pesados que ponen SharkCustom en modo ligero mientras están abiertos.
+apps_pesadas = ["blender.exe", "resolve.exe", "vrserver.exe", "vrmonitor.exe", "unity.exe", "unrealeditor.exe"]
+umbral_gpu = 70            # modo ligero si otro programa usa más de este % de la GPU... (0 = desactivado)
+umbral_gpu_seg = 10        # ...durante estos segundos seguidos
+ocultar_en_captura_con_obs = true   # con OBS abierto, SharkCustom no sale en la captura de pantalla
+"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_parses() {
+        let c: Config = toml::from_str(DEFAULT_FILE).unwrap();
+        assert_eq!(c.modo_juego.no_juegos.len(), DEFAULT_NOT_GAMES.len());
+        assert_eq!(c.modo_juego.umbral_gpu, 70);
+        assert!(c.bar_is_vertical());
+        assert!(c.modo_juego.no_juegos.contains(&"chrome.exe".to_string()));
+    }
+
+    #[test]
+    fn partial_file_uses_defaults() {
+        let c: Config = toml::from_str("[barra]\nposicion = \"abajo\"").unwrap();
+        assert!(!c.bar_is_vertical());
+        assert_eq!(c.modo_juego.espera_salir_seg, 5);
+    }
+
+    #[test]
+    fn hex_parsing() {
+        assert_eq!(parse_hex("#FF0000"), Some((1.0, 0.0, 0.0)));
+        assert_eq!(parse_hex("nope"), None);
+    }
+}

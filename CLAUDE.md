@@ -1,0 +1,26 @@
+# SharkCustom: contexto para Claude
+
+Capa de personalización para Windows 11 de Kyo (KyoSumiVT). Kyo diseña y prueba; el código lo escribe Claude. Kyo no programa: las instrucciones para ella van en español, claras y sin jerga.
+
+No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo) no se aplican salvo que Kyo lo pida.
+
+## Reglas
+
+- Rust nativo, sin navegador embebido ni frameworks web. Gráficos: D3D11 + Direct2D + DirectWrite + DirectComposition (crate `windows` 0.61).
+- El consumo manda: nada se redibuja en bucle; solo se dibuja cuando algo cambia. Cualquier sondeo periódico debe justificarse y ser barato.
+- Nunca inyectar código en otros procesos ni abrir procesos con permisos de lectura de memoria (antitrampas). Solo `PROCESS_QUERY_LIMITED_INFORMATION`.
+- Comentarios del código en inglés. Textos de interfaz, registro y `config.toml` en español.
+- Datos en `%APPDATA%\KyoSumiVT\SharkCustom` (`config.toml`, `registro.log`).
+- Sin paletas de marca de KyoSumi: estética neutra y sobria.
+
+## Estructura
+
+- `main.rs`: arranque, ventanas, bucle de mensajes, menú y aplicación de estados.
+- `gamemode.rs`: lógica pura del modo juego (con tests). `sensors.rs`: lectura de Windows (ventana en primer plano, procesos, GPU por PDH).
+- `bar.rs`, `pill.rs`: barra flotante y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
+- `apps.rs`: apps fijadas, iconos, ventanas abiertas. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.
+- `config.rs`: configuración TOML con valores por defecto comentados.
+
+## Comprobar
+
+`cargo test` corre en Linux. Para la parte de Windows: `cargo clippy --target x86_64-pc-windows-msvc -- -D warnings`. El CI (`.github/workflows/build.yml`) compila en Windows y sube el ejecutable como artefacto.

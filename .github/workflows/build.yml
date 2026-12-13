@@ -1,0 +1,48 @@
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Formato
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Compilar (release)
+        run: cargo build --release
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/sharkcustom.exe dist/SharkCustom.exe
+          Copy-Item README.md dist/LEEME.md
+          Compress-Archive -Path dist/* -DestinationPath SharkCustom-Windows.zip -Force
+          "Tamaño del ejecutable: {0:N0} KB" -f ((Get-Item dist/SharkCustom.exe).Length / 1KB)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SharkCustom-Windows
+          path: dist/
+      - name: Publicar versión
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SharkCustom ${{ github.ref_name }}
+          files: SharkCustom-Windows.zip
+          prerelease: true

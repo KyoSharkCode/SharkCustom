@@ -1,0 +1,193 @@
+//! Pinned apps: where they come from, their icons, and which ones are running.
+
+use crate::winutil::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, Interface, PCWSTR};
+
+pub struct PinnedApp {
+    pub name: String,
+    /// What we open on click (.lnk or .exe), as given.
+    pub launch: String,
+    /// Lowercase executable path used to match running windows (empty if unknown, e.g. store apps).
+    pub target: String,
+    pub icon: Option<ID2D1Bitmap1>,
+}
+
+/// Executable path -> first visible top-level window of that program.
+pub type Running = HashMap<String, HWND>;
+
+pub fn load_pinned(configured: &[String], gfx: &crate::gfx::Gfx) -> Vec<PinnedApp> {
+    let mut paths: Vec<PathBuf> = configured.iter().map(PathBuf::from).collect();
+    if paths.is_empty() {
+        paths = taskbar_pins();
+    }
+    paths
+        .into_iter()
+        .filter(|p| p.exists())
+        .map(|p| {
+            let launch = p.to_string_lossy().to_string();
+            let is_lnk = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            let target = if is_lnk {
+                resolve_lnk(&p).unwrap_or_default()
+            } else {
+                launch.to_lowercase()
+            };
+            let name = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let icon = file_icon(&launch).and_then(|h| gfx.icon_bitmap(h));
+            PinnedApp {
+                name,
+                launch,
+                target,
+                icon,
+            }
+        })
+        .collect()
+}
+
+/// The shortcuts Windows keeps for the apps pinned to its own taskbar.
+fn taskbar_pins() -> Vec<PathBuf> {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return Vec::new();
+    };
+    let dir =
+        Path::new(&appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn resolve_lnk(path: &Path) -> Option<String> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        let wpath = wide(&path.to_string_lossy());
+        file.Load(PCWSTR(wpath.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+        let s = from_wide(&buf).to_lowercase();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// 48 px shell icon for a file (falls back to 32 px).
+fn file_icon(path: &str) -> Option<HICON> {
+    unsafe {
+        let wpath = wide(path);
+        let mut info = SHFILEINFOW::default();
+        let r = SHGetFileInfoW(
+            PCWSTR(wpath.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_SYSICONINDEX,
+        );
+        if r != 0
+            && let Ok(list) = SHGetImageList::<IImageList>(SHIL_EXTRALARGE as i32)
+            && let Ok(icon) = list.GetIcon(info.iIcon, ILD_TRANSPARENT.0)
+            && !icon.is_invalid()
+        {
+            return Some(icon);
+        }
+        let mut info = SHFILEINFOW::default();
+        SHGetFileInfoW(
+            PCWSTR(wpath.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        (!info.hIcon.is_invalid()).then_some(info.hIcon)
+    }
+}
+
+/// Visible top-level app windows (what a taskbar would show), by executable path.
+pub fn running_windows() -> Running {
+    let mut map: Running = HashMap::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut map as *mut Running as isize));
+    }
+    map
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let map = unsafe { &mut *(lp.0 as *mut Running) };
+    if is_app_window(hwnd)
+        && let Some(path) = process_path(window_pid(hwnd))
+    {
+        map.entry(path).or_insert(hwnd);
+    }
+    true.into()
+}
+
+fn is_app_window(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        if GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            return false;
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW.0 != 0 {
+            return false;
+        }
+        if GetWindowTextLengthW(hwnd) == 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+        cloaked == 0
+    }
+}
+
+/// Taskbar-like click: focus the app, minimize it if it is already in front, or start it.
+pub fn activate_or_launch(app: &PinnedApp, running: &Running) {
+    unsafe {
+        if let Some(&hwnd) = (!app.target.is_empty())
+            .then(|| running.get(&app.target))
+            .flatten()
+        {
+            if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            } else {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(hwnd);
+            }
+            return;
+        }
+        let w = wide(&app.launch);
+        let r = ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        if (r.0 as isize) <= 32 {
+            crate::log!("No pude abrir {} (código {})", app.launch, r.0 as isize);
+        }
+    }
+}
