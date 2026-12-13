@@ -29,6 +29,19 @@ const OVERLAYS: &[&str] = &[
     "greenshot.exe",
 ];
 
+/// True while a screenshot or overlay tool is in front (Win+Shift+S and similar).
+pub fn overlay_in_front() -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let exe = process_path(window_pid(hwnd)).unwrap_or_default();
+        let name = exe.rsplit('\\').next().unwrap_or("").to_lowercase();
+        OVERLAYS.contains(&name.as_str())
+    }
+}
+
 /// The foreground window, if it is an exclusive fullscreen app or a borderless
 /// window that covers its whole monitor.
 pub fn foreground_fullscreen(own_pid: u32) -> Option<Fullscreen> {

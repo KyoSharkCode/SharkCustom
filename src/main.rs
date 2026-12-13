@@ -1352,6 +1352,11 @@ mod app {
             WM_APP_FULLSCREEN => {
                 with_app(|a| {
                     let m = wp.0 as isize;
+                    // The screenshot overlay also counts as fullscreen for Windows:
+                    // ignore it so the bar does not blink.
+                    if lp.0 != 0 && sensors::overlay_in_front() {
+                        return;
+                    }
                     let changed = if lp.0 != 0 {
                         a.fullscreen.insert(m)
                     } else {
