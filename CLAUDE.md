@@ -23,7 +23,7 @@ No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo)
 - `traypanel.rs`: panel con los iconos agrupados de la bandeja.
 - `bar.rs`, `pill.rs`: barra «Ola» (coordenadas canónicas: x = distancia al borde, y = a lo largo) y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
 - `launcher.rs`: lanzador (lista de apps de shell:AppsFolder en un hilo aparte, iconos, recientes en `recientes.txt`). `search.rs`: búsqueda (lógica pura, con tests). `winkey.rs`: tecla Windows con un gancho de teclado de bajo nivel (en nuestro proceso; se quita con juego a pantalla completa).
-- `audio.rs`: volumen y dispositivos con Core Audio (avisos por callback, sin sondeo); el predeterminado se cambia con la interfaz no documentada `IPolicyConfig`. `audiopanel.rs`: panel de audio junto al altavoz. `net.rs`: tipo de conexión (`GetAdaptersAddresses`) y aviso de cambios (`NotifyIpInterfaceChange`).
+- `audio.rs`: volumen y dispositivos con Core Audio (avisos por callback, sin sondeo); el predeterminado se cambia con la interfaz no documentada `IPolicyConfig`. `audiopanel.rs`: panel de audio junto al altavoz. `net.rs`: conexión (`GetAdaptersAddresses`), internet (`INetworkListManager`), contadores (`GetIfEntry2`) y aviso de cambios (`NotifyIpInterfaceChange`). `wifi.rs`: Wi-Fi con la API WLAN (solo abierta con el panel). `netpanel.rs`: panel de red; la velocidad se mide cada segundo solo mientras está abierto.
 - `apps.rs`: apps fijadas, iconos, ventanas abiertas. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.
 - `config.rs`: configuración TOML con valores por defecto comentados.
 

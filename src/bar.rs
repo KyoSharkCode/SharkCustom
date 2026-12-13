@@ -66,7 +66,8 @@ pub enum Click {
     Tray(i32, i32),
     /// The speaker: same anchor for the audio panel.
     Volume(i32, i32),
-    Net,
+    /// The network icon: same anchor for the network panel.
+    Net(i32, i32),
 }
 
 pub struct Bar {
@@ -908,8 +909,7 @@ impl Bar {
                 }
                 Click::None
             }
-            Some(Kind::Net) => Click::Net,
-            Some(k @ (Kind::Tray | Kind::Volume)) => {
+            Some(k @ (Kind::Tray | Kind::Volume | Kind::Net)) => {
                 let Some((_, cr)) = self.elems.iter().find(|(e, _)| *e == k) else {
                     return Click::None;
                 };
@@ -932,6 +932,8 @@ impl Bar {
                 };
                 if k == Kind::Volume {
                     Click::Volume(left, bottom)
+                } else if k == Kind::Net {
+                    Click::Net(left, bottom)
                 } else {
                     Click::Tray(left, bottom)
                 }

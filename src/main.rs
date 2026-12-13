@@ -29,6 +29,8 @@ mod monitors;
 #[cfg(windows)]
 mod net;
 #[cfg(windows)]
+mod netpanel;
+#[cfg(windows)]
 mod pill;
 #[cfg(windows)]
 mod sensors;
@@ -38,6 +40,8 @@ mod taskbar;
 mod tray;
 #[cfg(windows)]
 mod traypanel;
+#[cfg(windows)]
+mod wifi;
 #[cfg(windows)]
 mod winkey;
 #[cfg(windows)]
@@ -73,6 +77,7 @@ mod app {
     use crate::gfx::Gfx;
     use crate::launcher::{self, Act, Launcher};
     use crate::layout::{self, Edge, Mode};
+    use crate::netpanel::{Act as NetAct, NetPanel};
     use crate::pill::{self, Pill};
     use crate::sensors::{self, GpuSampler, ProcessScanner};
     use crate::traypanel::{Anchor, TrayPanel};
@@ -106,6 +111,7 @@ mod app {
     const WM_APP_FULLSCREEN: u32 = WM_APP + 7;
     const WM_APP_AUDIO: u32 = WM_APP + 8;
     const WM_APP_NET: u32 = WM_APP + 9;
+    const WM_APP_WIFI: u32 = WM_APP + 10;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -116,6 +122,7 @@ mod app {
     const TIMER_MINUTE: usize = 4;
     const TIMER_TRAY: usize = 5;
     const TIMER_NET: usize = 6;
+    const TIMER_NETRATE: usize = 7;
 
     const CMD_RELOAD: i32 = 1;
     const CMD_EDIT: i32 = 2;
@@ -147,6 +154,10 @@ mod app {
         audio: Option<crate::audio::Audio>,
         apanel: Option<AudioPanel>,
         _net: Option<crate::net::Watch>,
+        npanel: Option<NetPanel>,
+        wifi: Option<crate::wifi::Wifi>,
+        /// Last traffic reading for the network panel's speeds.
+        net_last: Option<(Instant, u64, u64)>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -221,6 +232,7 @@ mod app {
         register_class(w!("SharkCustomLanzador"), Some(launcher_proc));
         register_class(w!("SharkCustomBandeja"), Some(panel_proc));
         register_class(w!("SharkCustomAudio"), Some(audio_panel_proc));
+        register_class(w!("SharkCustomRed"), Some(net_panel_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -280,6 +292,9 @@ mod app {
             audio: crate::audio::Audio::new(main, WM_APP_AUDIO),
             apanel: None,
             _net: crate::net::Watch::start(main, WM_APP_NET),
+            npanel: None,
+            wifi: None,
+            net_last: None,
             fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
@@ -664,6 +679,15 @@ mod app {
                 let ctx = self.ctx();
                 self.bars.iter().for_each(|b| b.redraw_status(&ctx));
             }
+            if let Some(p) = &mut self.npanel
+                && p.is_open()
+            {
+                let info = crate::net::info();
+                if info.index != p.info().index {
+                    self.net_last = None;
+                }
+                p.set_info(&self.gfx, info, crate::net::internet());
+            }
         }
 
         fn close_audio_panel(&mut self) {
@@ -681,6 +705,7 @@ mod app {
                 return;
             };
             self.close_tray_panel();
+            self.close_net_panel();
             if self.apanel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -714,6 +739,86 @@ mod app {
             {
                 self.close_audio_panel();
             }
+            if self
+                .npanel
+                .as_ref()
+                .is_some_and(|p| p.is_open() && p.hwnd != fg)
+            {
+                self.close_net_panel();
+            }
+        }
+
+        fn close_net_panel(&mut self) {
+            if let Some(p) = &mut self.npanel {
+                p.close();
+            }
+            self.wifi = None;
+            self.net_last = None;
+            unsafe {
+                let _ = KillTimer(Some(main_hwnd()), TIMER_NETRATE);
+            }
+        }
+
+        fn toggle_net_panel(&mut self, left: i32, bottom: i32, scale: f32) {
+            if self.npanel.as_ref().is_some_and(|p| p.is_open()) {
+                self.close_net_panel();
+                return;
+            }
+            self.close_tray_panel();
+            self.close_audio_panel();
+            if self.npanel.is_none() {
+                let hide = self.status.as_ref().is_some_and(|s| s.obs)
+                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                self.npanel = create_panel_window(w!("SharkCustomRed")).map(|h| {
+                    if hide {
+                        unsafe {
+                            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                        }
+                    }
+                    NetPanel::new(h)
+                });
+            }
+            let Some(p) = &mut self.npanel else { return };
+            let main = main_hwnd();
+            self.wifi = crate::wifi::Wifi::open(main, WM_APP_WIFI);
+            p.has_wifi = self.wifi.is_some();
+            let info = crate::net::info();
+            self.net_last = crate::net::counters(info.index).map(|(d, u)| (Instant::now(), d, u));
+            p.open(&self.gfx, info, crate::net::internet(), left, bottom, scale);
+            if let Some(w) = &self.wifi {
+                p.set_networks(&self.gfx, w.networks());
+                w.scan();
+            }
+            unsafe {
+                SetTimer(Some(main), TIMER_NETRATE, 1000, None);
+            }
+        }
+
+        /// Once a second while the network panel is open: download and upload speed.
+        fn net_rates(&mut self) {
+            let Some(p) = &mut self.npanel else { return };
+            if !p.is_open() {
+                return;
+            }
+            let Some((d, u)) = crate::net::counters(p.info().index) else {
+                return;
+            };
+            let now = Instant::now();
+            if let Some((t, d0, u0)) = self.net_last {
+                let secs = now.duration_since(t).as_secs_f64().max(0.001);
+                let down = d.saturating_sub(d0) as f64 * 8.0 / secs;
+                let up = u.saturating_sub(u0) as f64 * 8.0 / secs;
+                p.set_rates(&self.gfx, down, up);
+            }
+            self.net_last = Some((now, d, u));
+        }
+
+        fn wifi_changed(&mut self) {
+            if let (Some(w), Some(p)) = (&self.wifi, &mut self.npanel)
+                && p.is_open()
+            {
+                p.set_networks(&self.gfx, w.networks());
+            }
         }
 
         fn toggle_tray_panel(&mut self, anchor: Anchor, scale: f32) {
@@ -722,6 +827,7 @@ mod app {
                 return;
             }
             self.close_audio_panel();
+            self.close_net_panel();
             if self.panel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -887,6 +993,7 @@ mod app {
                 .chain(self.pill.iter().map(|p| p.hwnd))
                 .chain(self.panel.iter().map(|t| t.hwnd))
                 .chain(self.apanel.iter().map(|t| t.hwnd))
+                .chain(self.npanel.iter().map(|t| t.hwnd))
                 .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
@@ -1456,6 +1563,9 @@ mod app {
                             a.build();
                         });
                     },
+                    TIMER_NETRATE => {
+                        with_app(|a| a.net_rates());
+                    }
                     TIMER_NET => unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_NET);
                         with_app(|a| a.sync_network());
@@ -1509,6 +1619,10 @@ mod app {
                         a.sync_volume();
                     }
                 });
+                LRESULT(0)
+            }
+            WM_APP_WIFI => {
+                with_app(|a| a.wifi_changed());
                 LRESULT(0)
             }
             WM_APP_NET => unsafe {
@@ -1621,17 +1735,12 @@ mod app {
                     }
                 }
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
-                if let Some((Some(Click::Net), _)) = res {
-                    unsafe {
-                        ShellExecuteW(
-                            None,
-                            w!("open"),
-                            w!("ms-availablenetworks:"),
-                            None,
-                            None,
-                            SW_SHOWNORMAL,
-                        );
-                    }
+                if let Some((Some(Click::Net(left, bottom)), _)) = res {
+                    let scale =
+                        with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
+                            .flatten()
+                            .unwrap_or(1.0);
+                    with_app(|a| a.toggle_net_panel(left, bottom, scale));
                     return LRESULT(0);
                 }
                 if let Some((Some(Click::Volume(left, bottom)), _)) = res {
@@ -2003,6 +2112,156 @@ mod app {
                         au.step(if down { -2 } else { 2 });
                     }
                 });
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    /// Puts text on the clipboard.
+    fn copy_text(text: &str) -> bool {
+        use windows::Win32::System::DataExchange::*;
+        use windows::Win32::System::Memory::*;
+        let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        unsafe {
+            if OpenClipboard(Some(main_hwnd())).is_err() {
+                return false;
+            }
+            let _ = EmptyClipboard();
+            let ok = (|| -> Option<()> {
+                let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
+                let ptr = GlobalLock(mem) as *mut u16;
+                if ptr.is_null() {
+                    return None;
+                }
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                let _ = GlobalUnlock(mem);
+                // CF_UNICODETEXT
+                SetClipboardData(13, Some(HANDLE(mem.0))).ok()?;
+                Some(())
+            })()
+            .is_some();
+            let _ = CloseClipboard();
+            ok
+        }
+    }
+
+    fn open_uri(uri: PCWSTR) {
+        unsafe {
+            ShellExecuteW(None, w!("open"), uri, None, None, SW_SHOWNORMAL);
+        }
+    }
+
+    unsafe extern "system" fn net_panel_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        // Connects with the typed password (Enter or the button).
+        let connect_typed = || {
+            with_app(|a| {
+                let Some(p) = &mut a.npanel else { return };
+                if let (Some((net, pw)), Some(w)) = (p.take_password(&a.gfx), &a.wifi)
+                    && !w.connect(&net, Some(&pw))
+                {
+                    crate::log!("No pude conectar a la red Wi-Fi «{}»", net.ssid);
+                    p.connecting = None;
+                }
+            });
+        };
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    with_app(|a| a.close_net_panel());
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                with_app(|a| a.close_net_panel());
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                if wp.0 == 13 {
+                    connect_typed();
+                } else {
+                    with_app(|a| {
+                        if let Some(p) = &mut a.npanel {
+                            p.on_char(&a.gfx, wp.0 as u32);
+                        }
+                    });
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(p) = &mut a.npanel {
+                        p.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let down = ((wp.0 >> 16) & 0xFFFF) as i16 <= 0;
+                with_app(|a| {
+                    if let Some(p) = &mut a.npanel {
+                        p.scroll_list(&a.gfx, down);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let act = with_app(|a| a.npanel.as_ref().and_then(|p| p.act_at(x, y))).flatten();
+                match act {
+                    Some(NetAct::Settings) => {
+                        with_app(|a| a.close_net_panel());
+                        open_uri(w!("ms-settings:network"));
+                    }
+                    Some(NetAct::CopyIp) => {
+                        with_app(|a| {
+                            let Some(p) = &mut a.npanel else { return };
+                            if let Some(ip) = p.info().ip.clone()
+                                && copy_text(&ip)
+                            {
+                                p.mark_copied(&a.gfx);
+                            }
+                        });
+                    }
+                    Some(NetAct::Network(i)) => {
+                        let windows_ui = with_app(|a| {
+                            let (Some(p), Some(w)) = (&mut a.npanel, &a.wifi) else {
+                                return false;
+                            };
+                            let Some(net) = p.network(i).cloned() else {
+                                return false;
+                            };
+                            if net.connected {
+                                return false;
+                            }
+                            if net.profile.is_some() || !net.secure {
+                                if w.connect(&net, None) {
+                                    p.mark_connecting(&a.gfx, &net.ssid);
+                                }
+                                false
+                            } else if net.wpa3 {
+                                // New WPA3 networks: Windows' own panel handles them.
+                                true
+                            } else {
+                                p.ask(&a.gfx, i);
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                        if windows_ui {
+                            with_app(|a| a.close_net_panel());
+                            open_uri(w!("ms-availablenetworks:"));
+                        }
+                    }
+                    Some(NetAct::Connect) => connect_typed(),
+                    _ => {}
+                }
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
