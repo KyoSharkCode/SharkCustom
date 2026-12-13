@@ -5,6 +5,7 @@ mod config;
 mod gamemode;
 mod layout;
 mod log;
+mod search;
 
 #[cfg(windows)]
 mod appbar;
@@ -17,6 +18,8 @@ mod bar;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod launcher;
+#[cfg(windows)]
 mod monitors;
 #[cfg(windows)]
 mod pill;
@@ -24,6 +27,8 @@ mod pill;
 mod sensors;
 #[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
+mod winkey;
 #[cfg(windows)]
 mod winutil;
 
@@ -54,6 +59,7 @@ mod app {
     use crate::config::{self, Config};
     use crate::gamemode::{Detector, Inputs, Status};
     use crate::gfx::Gfx;
+    use crate::launcher::{self, Act, Launcher};
     use crate::layout::{self, Edge, Mode};
     use crate::pill::{self, Pill};
     use crate::sensors::{self, GpuSampler, ProcessScanner};
@@ -81,6 +87,8 @@ mod app {
     const WM_APP_EVAL: u32 = WM_APP + 1;
     const WM_APP_WINDOWS: u32 = WM_APP + 2;
     const WM_APP_TASKBAR: u32 = WM_APP + 3;
+    const WM_APP_LAUNCHER: u32 = WM_APP + 4;
+    const WM_APP_INDEX: u32 = WM_APP + 5;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -131,10 +139,12 @@ mod app {
         started: Instant,
         rebuilds: Vec<Instant>,
         rebuilds_stopped: bool,
+        launcher: Option<Launcher>,
     }
 
     impl Drop for App {
         fn drop(&mut self) {
+            crate::winkey::disable();
             self.reserves.clear();
             if self.taskbar_hidden {
                 taskbar::restore();
@@ -176,6 +186,7 @@ mod app {
         register_class(w!("SharkCustomMain"), Some(main_proc));
         register_class(w!("SharkCustomBarra"), Some(bar_proc));
         register_class(w!("SharkCustomPliegue"), Some(pill_proc));
+        register_class(w!("SharkCustomLanzador"), Some(launcher_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -236,6 +247,7 @@ mod app {
             started: Instant::now(),
             rebuilds: Vec::new(),
             rebuilds_stopped: false,
+            launcher: None,
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -250,6 +262,11 @@ mod app {
         app.sync_extras();
         app.build();
         app.sync_taskbar_flag();
+        app.launcher = Launcher::new(w!("SharkCustomLanzador"), &app.cfg);
+        if let Some(l) = &mut app.launcher {
+            l.refresh_index(main, WM_APP_INDEX);
+        }
+        app.update_winkey();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         let hooks: Vec<HWINEVENTHOOK>;
@@ -557,8 +574,12 @@ mod app {
                 None
             };
             self.status = None;
+            if let Some(l) = &mut self.launcher {
+                l.set_accent(&self.cfg);
+            }
             self.build();
             self.evaluate(true);
+            self.update_winkey();
             crate::log!("Configuración recargada");
         }
 
@@ -604,6 +625,7 @@ mod app {
                 }
                 self.apply(&status);
                 self.status = Some(status);
+                self.update_winkey();
                 self.refresh_pill();
             }
         }
@@ -641,6 +663,7 @@ mod app {
                 .iter()
                 .map(|b| b.hwnd)
                 .chain(self.pill.iter().map(|p| p.hwnd))
+                .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
                     let _ = SetWindowDisplayAffinity(h, affinity);
@@ -675,6 +698,58 @@ mod app {
 
         fn sync_taskbar_flag(&self) {
             TASKBAR_HIDDEN.store(self.taskbar_hidden && !self.taskbar_peek, Ordering::Relaxed);
+        }
+
+        /// The Windows key opens the launcher, except while a game is in full screen
+        /// (then the hook is removed entirely).
+        fn update_winkey(&self) {
+            let gaming = self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.sleeping_monitor.is_some());
+            if self.cfg.lanzador.tecla_windows && !gaming && self.launcher.is_some() {
+                crate::winkey::enable(main_hwnd(), WM_APP_LAUNCHER);
+            } else {
+                crate::winkey::disable();
+            }
+        }
+
+        fn toggle_launcher(&mut self) {
+            let Some(l) = &mut self.launcher else { return };
+            if l.is_open() {
+                l.hide();
+                return;
+            }
+            l.refresh_index(main_hwnd(), WM_APP_INDEX);
+            l.show(&self.gfx, &self.apps[..self.pinned]);
+        }
+
+        fn launcher_act(&mut self, act: Act) {
+            if let Some(l) = &mut self.launcher {
+                l.hide();
+            }
+            match act {
+                Act::Pinned(i) => {
+                    if let Some(app) = self.apps.get(i) {
+                        apps::activate_or_launch(app, &self.running);
+                    }
+                }
+                Act::App(id, name) => {
+                    if let Some(l) = &mut self.launcher {
+                        l.remember(&id, &name);
+                    }
+                    launcher::launch(&id);
+                }
+                Act::Lock => unsafe {
+                    let _ = windows::Win32::System::Shutdown::LockWorkStation();
+                },
+                Act::Sleep => unsafe {
+                    let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);
+                },
+                Act::Restart => run_hidden("shutdown.exe", "/r /t 0"),
+                Act::Shutdown => run_hidden("shutdown.exe", "/s /t 0"),
+                Act::Settings => {}
+            }
         }
 
         fn command(&mut self, cmd: i32) {
@@ -772,6 +847,44 @@ mod app {
                 PCWSTR::null(),
                 SW_SHOWNORMAL,
             );
+        }
+    }
+
+    fn run_hidden(exe: &str, args: &str) {
+        let (e, a) = (wide(exe), wide(args));
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(e.as_ptr()),
+                PCWSTR(a.as_ptr()),
+                PCWSTR::null(),
+                SW_HIDE,
+            );
+        }
+    }
+
+    /// Runs a launcher action. Settings opens the SharkCustom menu, which must run
+    /// outside the app borrow (it has its own message loop).
+    fn launcher_do(act: Act) {
+        if act == Act::Settings {
+            let tb = with_app(|a| {
+                if let Some(l) = &mut a.launcher {
+                    l.hide();
+                }
+                a.taskbar_hidden
+            })
+            .unwrap_or(false);
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
+            let cmd = show_menu(main_hwnd(), pt.x, pt.y, tb);
+            if cmd != 0 {
+                with_app(|a| a.command(cmd));
+            }
+        } else {
+            with_app(|a| a.launcher_act(act));
         }
     }
 
@@ -951,6 +1064,18 @@ mod app {
                 }
                 LRESULT(0)
             }
+            WM_APP_LAUNCHER => {
+                with_app(|a| a.toggle_launcher());
+                LRESULT(0)
+            }
+            WM_APP_INDEX => {
+                with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.draw(&a.gfx, &a.apps[..a.pinned]);
+                    }
+                });
+                LRESULT(0)
+            }
             WM_APP_WINDOWS => {
                 WINDOWS_PENDING.store(false, Ordering::Relaxed);
                 with_app(|a| a.update_maximized());
@@ -1001,9 +1126,14 @@ mod app {
                 let (x, y) = lparam_point(lp.0);
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
                 if let Some((Some(Click::Menu(sx, sy)), tb)) = res {
-                    let cmd = show_menu(hwnd, sx, sy, tb);
-                    if cmd != 0 {
-                        with_app(|a| a.command(cmd));
+                    // Left click on the SharkCustom button: launcher. Right click: menu.
+                    if msg == WM_LBUTTONUP {
+                        with_app(|a| a.toggle_launcher());
+                    } else {
+                        let cmd = show_menu(hwnd, sx, sy, tb);
+                        if cmd != 0 {
+                            with_app(|a| a.command(cmd));
+                        }
                     }
                 }
                 LRESULT(0)
@@ -1017,6 +1147,77 @@ mod app {
                 let built = with_app(|a| a.bar_index(hwnd).map(|i| a.bars[i].dpi())).flatten();
                 if built.is_some_and(|d| d != new_dpi) {
                     unsafe { SetTimer(Some(main_hwnd()), TIMER_REBUILD, 500, None) };
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    unsafe extern "system" fn launcher_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    with_app(|a| {
+                        if let Some(l) = &mut a.launcher {
+                            l.hide();
+                        }
+                    });
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.hide();
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.on_char(wp.0 as u32, &a.gfx, &a.apps[..a.pinned]);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let act = with_app(|a| {
+                    a.launcher
+                        .as_mut()
+                        .and_then(|l| l.on_key(wp.0 as u16, &a.gfx, &a.apps[..a.pinned]))
+                })
+                .flatten();
+                if let Some(act) = act {
+                    launcher_do(act);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.mouse_move(x, y, &a.gfx, &a.apps[..a.pinned]);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let act = with_app(|a| {
+                    a.launcher
+                        .as_mut()
+                        .and_then(|l| l.click(x, y, &a.gfx, &a.apps[..a.pinned]))
+                })
+                .flatten();
+                if let Some(act) = act {
+                    launcher_do(act);
                 }
                 LRESULT(0)
             }

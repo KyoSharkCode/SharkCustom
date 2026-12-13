@@ -12,9 +12,25 @@ pub struct Config {
     pub apariencia: Appearance,
     pub barra: BarConfig,
     pub pliegue: PillConfig,
+    pub lanzador: LauncherConfig,
     pub modo_juego: GameModeConfig,
     /// Per-monitor overrides, keyed by Windows' display name (e.g. "\\\\.\\DISPLAY1").
     pub monitores: HashMap<String, MonitorOverride>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LauncherConfig {
+    /// The Windows key opens our launcher instead of Start.
+    pub tecla_windows: bool,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            tecla_windows: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -233,6 +249,11 @@ apps = []
 mostrar = true             # hora y fecha arriba a la derecha (clic: muestra u oculta la barra de Windows).
                            # Se esconde solo al maximizar una ventana y la hora baja al pie de la barra.
 
+[lanzador]
+tecla_windows = true       # la tecla Windows abre el lanzador de SharkCustom en vez del menú Inicio.
+                           # Las combinaciones (Win+E, Win+Shift+S...) siguen igual. Con un juego en
+                           # pantalla completa la tecla vuelve a funcionar como siempre.
+
 [modo_juego]
 activo = true
 espera_entrar_seg = 2      # segundos que tiene que durar la pantalla completa antes de dormirse
@@ -274,6 +295,7 @@ mod tests {
         let cfg: Config =
             toml::from_str("[pliegue]\nmostrar = true\nreservar_espacio = true\n").unwrap();
         assert!(cfg.pliegue.mostrar);
+        assert!(cfg.lanzador.tecla_windows);
     }
 
     #[test]

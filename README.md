@@ -2,9 +2,11 @@
 
 Capa de personalización ligera para Windows 11: una barra flotante propia, un pliegue con la hora y la fecha y un modo juego que la duerme cuando juegas o haces directo. Escrita en Rust, nativa, sin navegador embebido.
 
-> **Estado:** versión 0.2 (en pruebas). Oculta la barra de tareas de Windows y pone una barra en cada monitor.
+> **Estado:** versión 0.3 (en pruebas). Añade el lanzador con la tecla Windows.
 
-## Qué hace (0.2)
+## Qué hace (0.3)
+
+- **Lanzador:** la tecla Windows (sola) o un clic en el botón de SharkCustom abre una ventana centrada para buscar cualquier app instalada, también las de la Tienda. Busca mientras escribes, sin importar tildes ni mayúsculas, y también por iniciales («os» encuentra OBS Studio). Flechas para moverte, Intro para abrir, Esc para cerrar. Sin escribir, enseña tus apps fijadas y las últimas que abriste. Abajo: ajustes de SharkCustom, bloquear, suspender, reiniciar y apagar (estos dos piden un segundo clic). Las combinaciones (Win+E, Win+Shift+S…) siguen funcionando, y con un juego en pantalla completa la tecla Windows vuelve a ser la de siempre. Se puede desactivar en `[lanzador]`.
 
 - **Barra «Ola»:** sale del borde de la pantalla con curvas hacia dentro. Lleva el botón de SharkCustom, tus apps fijadas con su icono y, tras una rayita, las apps abiertas que no tienes fijadas, con un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
 - **La ola sube:** cuando hay una ventana maximizada en ese monitor, la barra se estira a todo el borde, el pliegue se esconde y la hora pasa al pie de la barra. Al quitar la ventana, vuelve a su forma. La animación dura unos 0,2 s y no se usa en modo Ligero.
@@ -15,7 +17,7 @@ Capa de personalización ligera para Windows 11: una barra flotante propia, un p
   - **Dormido:** con un juego a pantalla completa (exclusiva o ventana sin bordes), la barra de ese monitor desaparece y libera la memoria de la GPU.
   - **Ligero:** con OBS abierto, un juego abierto, una app pesada abierta o la GPU por encima del 70 % durante 10 segundos. Se ve como un punto ámbar en la barra principal.
   - Con OBS abierto, SharkCustom no sale en la captura de pantalla.
-- **Menú** (clic en el botón de arriba de la barra): recargar o editar la configuración, mostrar u ocultar la barra de Windows, iniciar con Windows, ver consumo, ver registro y salir.
+- **Menú** (clic derecho en el botón de arriba de la barra, o el engranaje del lanzador): recargar o editar la configuración, mostrar u ocultar la barra de Windows, iniciar con Windows, ver consumo, ver registro y salir.
 
 ## Probarlo
 

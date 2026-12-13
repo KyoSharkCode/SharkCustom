@@ -20,6 +20,7 @@ No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo)
 - `layout.rs`: colocación por monitor (lógica pura, con tests). `monitors.rs`: lista de monitores y tabletas.
 - `taskbar.rs`: ocultar y restaurar la barra de Windows; vigilante (`--vigilante <pid>`) y `--restaurar`.
 - `bar.rs`, `pill.rs`: barra «Ola» (coordenadas canónicas: x = distancia al borde, y = a lo largo) y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
+- `launcher.rs`: lanzador (lista de apps de shell:AppsFolder en un hilo aparte, iconos, recientes en `recientes.txt`). `search.rs`: búsqueda (lógica pura, con tests). `winkey.rs`: tecla Windows con un gancho de teclado de bajo nivel (en nuestro proceso; se quita con juego a pantalla completa).
 - `apps.rs`: apps fijadas, iconos, ventanas abiertas. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.
 - `config.rs`: configuración TOML con valores por defecto comentados.
 

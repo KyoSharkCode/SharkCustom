@@ -204,6 +204,36 @@ impl Gfx {
             result.ok()
         }
     }
+
+    /// Converts a 32-bit bitmap with alpha (as the shell gives app icons) into a GPU
+    /// bitmap and deletes the bitmap handle.
+    pub fn hbitmap_bitmap(
+        &self,
+        hbm: windows::Win32::Graphics::Gdi::HBITMAP,
+    ) -> Option<ID2D1Bitmap1> {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
+        unsafe {
+            let result = (|| -> Result<ID2D1Bitmap1> {
+                let wic_bmp = self.wic.CreateBitmapFromHBITMAP(
+                    hbm,
+                    HPALETTE::default(),
+                    WICBitmapUsePremultipliedAlpha,
+                )?;
+                let conv = self.wic.CreateFormatConverter()?;
+                conv.Initialize(
+                    &wic_bmp,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeMedianCut,
+                )?;
+                self.dc.CreateBitmapFromWicBitmap(&conv, None)
+            })();
+            let _ = DeleteObject(hbm.into());
+            result.ok()
+        }
+    }
 }
 
 impl Surface {
