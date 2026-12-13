@@ -53,10 +53,9 @@ pub struct BarConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct PillConfig {
+    /// The pill never reserves screen space: it hides while a window is maximized
+    /// on its monitor. (`reservar_espacio` from 0.1 files is ignored.)
     pub mostrar: bool,
-    /// Reserves a thin band at the top of the main monitor so maximized windows
-    /// keep their close/maximize buttons visible.
-    pub reservar_espacio: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,10 +101,7 @@ impl Default for BarConfig {
 
 impl Default for PillConfig {
     fn default() -> Self {
-        Self {
-            mostrar: true,
-            reservar_espacio: true,
-        }
+        Self { mostrar: true }
     }
 }
 
@@ -234,8 +230,8 @@ reservar_espacio = true    # las ventanas maximizadas se apoyan en la barra, sin
 apps = []
 
 [pliegue]
-mostrar = true             # hora y fecha arriba a la derecha (clic: muestra u oculta la barra de Windows)
-reservar_espacio = false   # true = deja una franja arriba; con false el pliegue se esconde al maximizar
+mostrar = true             # hora y fecha arriba a la derecha (clic: muestra u oculta la barra de Windows).
+                           # Se esconde solo al maximizar una ventana y la hora baja al pie de la barra.
 
 [modo_juego]
 activo = true
@@ -271,6 +267,13 @@ mod tests {
         assert_eq!(c.modo_juego.umbral_gpu, 70);
         assert_eq!(c.barra.posicion, "izquierda");
         assert!(c.modo_juego.no_juegos.contains(&"chrome.exe".to_string()));
+    }
+
+    #[test]
+    fn old_pill_option_is_ignored() {
+        let cfg: Config =
+            toml::from_str("[pliegue]\nmostrar = true\nreservar_espacio = true\n").unwrap();
+        assert!(cfg.pliegue.mostrar);
     }
 
     #[test]

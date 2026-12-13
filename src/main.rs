@@ -384,15 +384,7 @@ mod app {
                 && let Some(primary) = mons.iter().find(|m| m.info.primary)
                 && let Ok(h) = create_overlay(w!("SharkCustomPliegue"), w!("SharkCustom pliegue"))
             {
-                let pill = Pill::new(h, &self.cfg, primary.handle);
-                if self.cfg.pliegue.reservar_espacio {
-                    self.reserves.extend(AppBar::new(
-                        appbar::Edge::Top,
-                        pill.height,
-                        primary.handle,
-                    ));
-                }
-                self.pill = Some(pill);
+                self.pill = Some(Pill::new(h, &self.cfg, primary.handle));
             }
             let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
             let ctx = Ctx {
@@ -457,8 +449,7 @@ mod app {
         /// Shows the pill unless its monitor sleeps or the wave there has risen.
         fn refresh_pill(&mut self) {
             let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
-            let risen = self.primary_bar().is_some_and(|b| b.is_risen())
-                && !self.cfg.pliegue.reservar_espacio;
+            let risen = self.primary_bar().is_some_and(|b| b.is_risen());
             let Some(p) = &mut self.pill else { return };
             let hide = risen || Some(p.monitor.0 as isize) == sleeping;
             if hide {

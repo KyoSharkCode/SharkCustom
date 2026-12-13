@@ -14,7 +14,6 @@ const WM_APPBAR: u32 = WM_APP + 40;
 pub enum Edge {
     Left,
     Right,
-    Top,
     Bottom,
 }
 
@@ -105,13 +104,11 @@ unsafe fn set_pos(hwnd: HWND) {
     abd.uEdge = match d.edge {
         Edge::Left => ABE_LEFT,
         Edge::Right => ABE_RIGHT,
-        Edge::Top => ABE_TOP,
         Edge::Bottom => ABE_BOTTOM,
     };
     let fit = |rc: &mut RECT| match d.edge {
         Edge::Left => rc.right = rc.left + d.thickness,
         Edge::Right => rc.left = rc.right - d.thickness,
-        Edge::Top => rc.bottom = rc.top + d.thickness,
         Edge::Bottom => rc.top = rc.bottom - d.thickness,
     };
     fit(&mut abd.rc);
