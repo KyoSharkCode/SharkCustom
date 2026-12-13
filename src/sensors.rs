@@ -20,6 +20,15 @@ const SHELL_CLASSES: [&str; 4] = [
     "Shell_SecondaryTrayWnd",
 ];
 
+const OVERLAYS: &[&str] = &[
+    "screenclippinghost.exe",
+    "snippingtool.exe",
+    "gamebar.exe",
+    "sharex.exe",
+    "lightshot.exe",
+    "greenshot.exe",
+];
+
 /// The foreground window, if it is an exclusive fullscreen app or a borderless
 /// window that covers its whole monitor.
 pub fn foreground_fullscreen(own_pid: u32) -> Option<Fullscreen> {
@@ -58,6 +67,11 @@ pub fn foreground_fullscreen(own_pid: u32) -> Option<Fullscreen> {
             return None;
         }
         let exe = process_path(pid).unwrap_or_default();
+        // Screenshot and overlay tools cover the screen for a moment: not fullscreen apps.
+        let name = exe.rsplit('\\').next().unwrap_or("").to_lowercase();
+        if OVERLAYS.contains(&name.as_str()) {
+            return None;
+        }
         Some(Fullscreen {
             monitor: monitor.0 as isize,
             exe,

@@ -621,14 +621,20 @@ impl Bar {
                         } else if self.hover == Some(i) {
                             dc.FillRoundedRectangle(&rrect(r, self.px(8.0)), &hover);
                         }
-                        let (dx2, dy2) = (self.px(5.0), self.px(2.5));
-                        let dir = if open { -1.0 } else { 1.0 };
-                        let a = v(cx - dx2, cy + dy2 * dir);
-                        let b = v(cx, cy - dy2 * dir);
-                        let c2 = v(cx + dx2, cy + dy2 * dir);
-                        let lw = self.px(1.6).max(1.0);
-                        dc.DrawLine(a, b, &text, lw, None);
-                        dc.DrawLine(b, c2, &text, lw, None);
+                        // ">" pointing away from the edge, towards where the panel opens.
+                        let (ox, oy) = match self.edge {
+                            Edge::Left => (1.0, 0.0),
+                            Edge::Right => (-1.0, 0.0),
+                            Edge::Bottom => (0.0, -1.0),
+                        };
+                        let (d, w) = (self.px(2.5), self.px(5.0));
+                        let tip = v(cx + ox * d, cy + oy * d);
+                        let a = v(cx - ox * d - oy * w, cy - oy * d - ox * w);
+                        let b = v(cx - ox * d + oy * w, cy - oy * d + ox * w);
+                        let lw = self.px(1.8).max(1.0);
+                        let pen = if open { &accent } else { &text };
+                        dc.DrawLine(a, tip, pen, lw, None);
+                        dc.DrawLine(tip, b, pen, lw, None);
                     }
                     Kind::Clock => {
                         self.paint_clock(gfx, dc, r, alpha)?;

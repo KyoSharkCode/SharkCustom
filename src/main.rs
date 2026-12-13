@@ -96,6 +96,7 @@ mod app {
     const WM_APP_LAUNCHER: u32 = WM_APP + 4;
     const WM_APP_INDEX: u32 = WM_APP + 5;
     const WM_APP_TRAY: u32 = WM_APP + 6;
+    const WM_APP_FULLSCREEN: u32 = WM_APP + 7;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -133,6 +134,8 @@ mod app {
         pill: Option<Pill>,
         tray: Option<tray::TrayHost>,
         panel: Option<TrayPanel>,
+        /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
+        fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
         detector: Detector,
         scanner: ProcessScanner,
@@ -228,6 +231,7 @@ mod app {
             }
         };
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
+        appbar::notify_fullscreen(main, WM_APP_FULLSCREEN);
 
         // Our own tray goes first, so even our appbar messages pass through it.
         let tray_host = if cfg.pliegue.bandeja {
@@ -259,6 +263,7 @@ mod app {
             pill: None,
             tray: tray_host,
             panel: None,
+            fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
             scanner: ProcessScanner::default(),
@@ -736,7 +741,8 @@ mod app {
             };
             let mut slept = false;
             for b in &mut self.bars {
-                let asleep = s.sleeping_monitor == Some(b.monitor.0 as isize);
+                let m = b.monitor.0 as isize;
+                let asleep = s.sleeping_monitor == Some(m) || self.fullscreen.contains(&m);
                 if asleep && b.is_awake() {
                     b.sleep();
                     slept = true;
@@ -1341,6 +1347,27 @@ mod app {
                     },
                     _ => {}
                 }
+                LRESULT(0)
+            }
+            WM_APP_FULLSCREEN => {
+                with_app(|a| {
+                    let m = wp.0 as isize;
+                    let changed = if lp.0 != 0 {
+                        a.fullscreen.insert(m)
+                    } else {
+                        a.fullscreen.remove(&m)
+                    };
+                    if changed {
+                        crate::log!(
+                            "Windows avisa: {} una app a pantalla completa",
+                            if lp.0 != 0 { "hay" } else { "ya no hay" }
+                        );
+                        a.evaluate(false);
+                        if let Some(st) = a.status.clone() {
+                            a.apply(&st);
+                        }
+                    }
+                });
                 LRESULT(0)
             }
             WM_APP_TRAY => unsafe {

@@ -153,7 +153,9 @@ impl TrayPanel {
 
     fn draw(&mut self, gfx: &Gfx) {
         let (w, h) = self.size();
-        let (pad, cell, isz) = (self.px(8.0), self.px(36.0), self.px(20.0));
+        // Tray icons are made for 16 px (at 100 %): draw them at that size so they stay
+        // sharp instead of being stretched.
+        let (pad, cell, isz) = (self.px(8.0), self.px(36.0), self.px(16.0));
         self.cells = self
             .icons
             .iter()

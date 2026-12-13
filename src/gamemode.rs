@@ -202,8 +202,11 @@ impl Detector {
                     _ => self.pending = Some((c.clone(), now)),
                 }
             }
-            (None, Some(_)) => {
+            (None, Some(a)) => {
                 self.pending = None;
+                // Games get a grace period (alt-tab, loading screens); anything else
+                // (a video player) gives the screen back right away.
+                let exit = if a.1 { exit } else { Duration::ZERO };
                 let since = *self.clear_since.get_or_insert(now);
                 if now.duration_since(since) >= exit {
                     self.active = None;
@@ -339,6 +342,12 @@ mod tests {
         let s = d.update(secs(t0, 2), &inp);
         assert_eq!(s.sleeping_monitor, Some(2));
         assert_eq!(s.level, Level::Normal);
+        // Leaving fullscreen gives the screen back at once (no game grace period).
+        let out = Inputs {
+            processes: vec![chrome.into()],
+            ..Default::default()
+        };
+        assert_eq!(d.update(secs(t0, 3), &out).sleeping_monitor, None);
     }
 
     #[test]

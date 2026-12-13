@@ -10,6 +10,19 @@ use windows::core::w;
 
 const WM_APPBAR: u32 = WM_APP + 40;
 
+/// Window and message that hear about fullscreen apps: wParam = monitor handle,
+/// lParam = 1 when a fullscreen app opens on it, 0 when it is gone.
+static NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static NOTIFY_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Windows tells every app bar (the taskbar included) when a fullscreen app takes
+/// over its monitor. That is the same signal the taskbar uses to step aside.
+pub fn notify_fullscreen(hwnd: HWND, msg: u32) {
+    use std::sync::atomic::Ordering;
+    NOTIFY.store(hwnd.0 as isize, Ordering::Relaxed);
+    NOTIFY_MSG.store(msg, Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Edge {
     Left,
@@ -126,6 +139,23 @@ unsafe fn set_pos(hwnd: HWND) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_APPBAR && wp.0 as u32 == ABN_POSCHANGED {
         unsafe { set_pos(hwnd) };
+        return LRESULT(0);
+    }
+    if msg == WM_APPBAR && wp.0 as u32 == ABN_FULLSCREENAPP {
+        use std::sync::atomic::Ordering;
+        let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Data;
+        let target = NOTIFY.load(Ordering::Relaxed);
+        if !p.is_null() && target != 0 {
+            let monitor = unsafe { (*p).monitor };
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(target as *mut _)),
+                    NOTIFY_MSG.load(Ordering::Relaxed),
+                    WPARAM(monitor.0 as usize),
+                    LPARAM((lp.0 != 0) as isize),
+                );
+            }
+        }
         return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
