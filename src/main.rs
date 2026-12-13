@@ -538,7 +538,13 @@ mod app {
             new.sort();
             let added = !new.is_empty();
             for p in new {
-                extras.push(apps::app_for_exe(p, &self.gfx));
+                if p.starts_with(apps::APP_KEY) {
+                    if let Some(a) = apps::app_for_id(p, &self.gfx) {
+                        extras.push(a);
+                    }
+                } else {
+                    extras.push(apps::app_for_exe(p, &self.gfx));
+                }
             }
             self.apps.extend(extras);
             added || removed
@@ -1683,6 +1689,10 @@ mod app {
                 SetTimer(Some(hwnd), TIMER_REBUILD, 1500, None);
                 LRESULT(0)
             },
+            m if m == shell && shell != 0 && wp.0 == HSHELL_GETMINRECT => {
+                // Windows asks where a minimizing window should fly to: our bar's icon.
+                min_rect(lp)
+            }
             m if m == shell && shell != 0 => {
                 unsafe { SetTimer(Some(hwnd), TIMER_RUNNING, 300, None) };
                 LRESULT(0)
@@ -2116,6 +2126,77 @@ mod app {
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
         }
+    }
+
+    const HSHELL_GETMINRECT: usize = 5;
+    static MINRECT_LOGGED: AtomicBool = AtomicBool::new(false);
+
+    /// Answers HSHELL_GETMINRECT. `lp` points to { HWND, rect }; depending on the
+    /// Windows build the rect is a RECT or four 16-bit values (RECTS), so we look at
+    /// what Windows put there to tell which one it is.
+    fn min_rect(lp: LPARAM) -> LRESULT {
+        #[repr(C)]
+        struct Info {
+            hwnd: HWND,
+            rc: RECT,
+        }
+        if lp.0 == 0 {
+            return LRESULT(0);
+        }
+        let info = unsafe { &mut *(lp.0 as *mut Info) };
+        let target = info.hwnd;
+        let Some(key) = apps::window_key(target) else {
+            return LRESULT(0);
+        };
+        let rect = with_app(|a| {
+            let i = a.apps.iter().position(|p| p.target == key)?;
+            let m = unsafe {
+                windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                    target,
+                    windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            let mut bars: Vec<&Bar> = a.bars.iter().collect();
+            // The bar on the window's own monitor first, then the main one.
+            bars.sort_by_key(|b| (b.monitor != m, !b.primary));
+            bars.iter().find_map(|b| b.app_screen_rect(i))
+        })
+        .flatten();
+        let Some(r) = rect else {
+            return LRESULT(0);
+        };
+        // Read the rect both ways: as RECTS, the four 16-bit values sit in the first
+        // 8 bytes, so `left` packs left/top and `top` packs right/bottom.
+        let raw = info.rc;
+        let as_rects = |v: i32| ((v & 0xFFFF) as i16 as i32, (v >> 16) as i16 as i32);
+        let (sl, st) = as_rects(raw.left);
+        let (sr, sb) = as_rects(raw.top);
+        let plausible_rect = raw.right >= raw.left
+            && raw.bottom >= raw.top
+            && raw.right - raw.left < 4000
+            && raw.bottom - raw.top < 4000;
+        let looks_short = raw.right == 0 && raw.bottom == 0 && (raw.left != 0 || raw.top != 0);
+        if !MINRECT_LOGGED.swap(true, Ordering::Relaxed) {
+            crate::log!(
+                "Minimizar: Windows pregunta el destino ({},{},{},{} / cortos {},{},{},{})",
+                raw.left,
+                raw.top,
+                raw.right,
+                raw.bottom,
+                sl,
+                st,
+                sr,
+                sb
+            );
+        }
+        if looks_short || !plausible_rect {
+            let pack = |lo: i32, hi: i32| (lo & 0xFFFF) | ((hi & 0xFFFF) << 16);
+            info.rc.left = pack(r.left, r.top);
+            info.rc.top = pack(r.right, r.bottom);
+        } else {
+            info.rc = r;
+        }
+        LRESULT(1)
     }
 
     /// Puts text on the clipboard.

@@ -886,6 +886,26 @@ impl Bar {
         }
     }
 
+    /// Screen rectangle of an app's icon (visible, awake bars only), where minimized
+    /// windows of that app should fly to.
+    pub fn app_screen_rect(&self, idx: usize) -> Option<RECT> {
+        if self.mode != Mode::Visible || !self.is_awake() {
+            return None;
+        }
+        let (_, cr) = self.elems.iter().find(|(k, _)| *k == Kind::App(idx))?;
+        let r = self.map(*cr);
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        Some(RECT {
+            left: wr.left + r.left as i32,
+            top: wr.top + r.top as i32,
+            right: wr.left + r.right as i32,
+            bottom: wr.top + r.bottom as i32,
+        })
+    }
+
     /// Index (in the app list) of the app under the point, if any.
     pub fn app_at(&self, x: i32, y: i32) -> Option<usize> {
         match self.hit(x, y).map(|i| self.elems[i].0) {
