@@ -191,3 +191,30 @@ pub fn activate_or_launch(app: &PinnedApp, running: &Running) {
         }
     }
 }
+
+/// Monitors that currently show a maximized app window.
+pub fn maximized_monitors() -> std::collections::HashSet<isize> {
+    let mut set = std::collections::HashSet::new();
+    unsafe {
+        let _ = EnumWindows(Some(max_proc), LPARAM(&mut set as *mut _ as isize));
+    }
+    set
+}
+
+unsafe extern "system" fn max_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let set = unsafe { &mut *(lp.0 as *mut std::collections::HashSet<isize>) };
+    unsafe {
+        if IsZoomed(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && is_app_window(hwnd)
+            && window_pid(hwnd) != std::process::id()
+        {
+            let m = windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                hwnd,
+                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+            );
+            set.insert(m.0 as isize);
+        }
+    }
+    true.into()
+}

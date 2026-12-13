@@ -2,18 +2,20 @@
 
 Capa de personalización ligera para Windows 11: una barra flotante propia, un pliegue con la hora y la fecha y un modo juego que la duerme cuando juegas o haces directo. Escrita en Rust, nativa, sin navegador embebido.
 
-> **Estado:** prototipo 0.1. Convive con la barra de tareas de Windows (no la oculta todavía).
+> **Estado:** versión 0.2 (en pruebas). Oculta la barra de tareas de Windows y pone una barra en cada monitor.
 
-## Qué hace (prototipo 0.1)
+## Qué hace (0.2)
 
-- **Barra flotante** vertical a la izquierda (o abajo): botón de SharkCustom, tus apps fijadas con su icono y un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
-- **Pliegue** arriba a la derecha con la hora y la fecha. Solo se redibuja una vez por minuto.
+- **Barra «Ola»:** sale del borde de la pantalla con curvas hacia dentro. Lleva el botón de SharkCustom, tus apps fijadas con su icono y un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
+- **La ola sube:** cuando hay una ventana maximizada en ese monitor, la barra se estira a todo el borde, el pliegue se esconde y la hora pasa al pie de la barra. Al quitar la ventana, vuelve a su forma. La animación dura unos 0,2 s y no se usa en modo Ligero.
+- **Un monitor, una barra:** SharkCustom mira dónde está cada monitor y se coloca solo. El principal lleva la barra visible; los demás, una barra oculta con una pestaña en el borde libre (pasa el ratón por la pestaña y aparece); las tabletas gráficas no llevan barra. Todo se puede cambiar por monitor en `config.toml`.
+- **Pliegue** arriba a la derecha del monitor principal con la hora y la fecha. Solo se redibuja una vez por minuto. Un clic en el pliegue enseña un momento la barra de Windows (para llegar a la bandeja del sistema mientras no tengamos la nuestra).
+- **Barra de Windows oculta:** mientras SharkCustom está abierto. Al salir se restaura, y si SharkCustom se cierra de golpe, un pequeño vigilante la devuelve sola.
 - **Modo juego** automático:
-  - **Dormido:** con un juego a pantalla completa (exclusiva o ventana sin bordes) en el monitor principal, la barra y el pliegue desaparecen y liberan la memoria de la GPU.
-  - **Ligero:** con OBS abierto, un juego abierto, una app pesada abierta o la GPU por encima del 70 % durante 10 segundos. Se ve como un punto ámbar al final de la barra.
+  - **Dormido:** con un juego a pantalla completa (exclusiva o ventana sin bordes), la barra de ese monitor desaparece y libera la memoria de la GPU.
+  - **Ligero:** con OBS abierto, un juego abierto, una app pesada abierta o la GPU por encima del 70 % durante 10 segundos. Se ve como un punto ámbar en la barra principal.
   - Con OBS abierto, SharkCustom no sale en la captura de pantalla.
-- **Reserva de espacio:** las ventanas maximizadas no se meten debajo de la barra ni del pliegue.
-- **Menú** (clic en el botón de arriba de la barra): recargar o editar la configuración, iniciar con Windows, ver consumo, ver registro y salir.
+- **Menú** (clic en el botón de arriba de la barra): recargar o editar la configuración, mostrar u ocultar la barra de Windows, iniciar con Windows, ver consumo, ver registro y salir.
 
 ## Probarlo
 
@@ -25,6 +27,9 @@ La configuración y el registro están en `%APPDATA%\KyoSumiVT\SharkCustom\` (`c
 
 ### Qué conviene comprobar
 
+- **Monitores:** el registro apunta al arrancar qué ha decidido para cada monitor (nombre, posición y modo). Si alguno no te cuadra, se cambia en `[monitores]` dentro de `config.toml`.
+- **La ola:** maximiza una ventana en cada monitor y comprueba que la barra sube y baja bien.
+
 - **Consumo:** menú → «Ver consumo» después de un rato, y el Administrador de tareas. Objetivo: menos de 60 MB de RAM y casi 0 % de CPU en reposo.
 - **Modo juego:** abre una partida en ventana sin bordes y en pantalla completa; la barra debe desaparecer a los 2 segundos y volver 5 segundos después de salir. El registro apunta cada cambio de estado y el motivo.
 - **OBS:** con OBS abierto, el punto de estado se vuelve ámbar y la barra no aparece en una captura de pantalla.
@@ -33,11 +38,11 @@ Si algo falla, el archivo `registro.log` es lo más útil para arreglarlo.
 
 ### Si algo se queda raro
 
-Si SharkCustom se cierra de golpe y queda una franja vacía a la izquierda o arriba, ábrelo y ciérralo desde su menú, o reinicia el Explorador de Windows.
+Si la barra de Windows no vuelve o queda una franja vacía, ejecuta `SharkCustom.exe --restaurar` (o abre SharkCustom y ciérralo desde su menú). Como último recurso, reinicia el Explorador de Windows.
 
 ## Configuración
 
-`config.toml` se crea solo la primera vez, con comentarios en cada opción: color de acento, opacidad, posición de la barra (`izquierda` o `abajo`), apps fijadas (vacío = las mismas que tengas fijadas en la barra de Windows), reserva de espacio y todos los ajustes del modo juego (esperas, lista de juegos, lista de «no es un juego», apps pesadas y umbral de GPU).
+`config.toml` se crea solo la primera vez, con comentarios en cada opción: color de acento, opacidad, posición de la barra (`izquierda`, `derecha` o `abajo`), ocultar o no la barra de Windows, ajustes por monitor (`visible`, `oculta` o `sin_barra`), apps fijadas (vacío = las mismas que tengas fijadas en la barra de Windows), reserva de espacio y todos los ajustes del modo juego (esperas, lista de juegos, lista de «no es un juego», apps pesadas y umbral de GPU).
 
 ## Desarrollo
 

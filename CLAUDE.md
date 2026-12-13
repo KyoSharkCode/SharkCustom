@@ -17,7 +17,9 @@ No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo)
 
 - `main.rs`: arranque, ventanas, bucle de mensajes, menú y aplicación de estados.
 - `gamemode.rs`: lógica pura del modo juego (con tests). `sensors.rs`: lectura de Windows (ventana en primer plano, procesos, GPU por PDH).
-- `bar.rs`, `pill.rs`: barra flotante y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
+- `layout.rs`: colocación por monitor (lógica pura, con tests). `monitors.rs`: lista de monitores y tabletas.
+- `taskbar.rs`: ocultar y restaurar la barra de Windows; vigilante (`--vigilante <pid>`) y `--restaurar`.
+- `bar.rs`, `pill.rs`: barra «Ola» (coordenadas canónicas: x = distancia al borde, y = a lo largo) y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
 - `apps.rs`: apps fijadas, iconos, ventanas abiertas. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.
 - `config.rs`: configuración TOML con valores por defecto comentados.
 

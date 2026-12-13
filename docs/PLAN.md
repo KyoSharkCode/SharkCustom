@@ -30,8 +30,8 @@ Una ventana sin bordes cuenta como juego si cubre el monitor, no tiene bordes y 
 
 ## Hitos
 
-1. **Prototipo 0.1 (este):** barra flotante y pliegue en el monitor principal, detector del modo juego, configuración, registro, inicio con Windows. Medir el consumo real.
-2. **0.2:** ocultar la barra de tareas de Windows (con restauración automática si SharkCustom se cierra), barra en todos los monitores con la configuración por monitor, bandeja del sistema en el pliegue.
-3. **0.3:** lanzador con la tecla Windows, colores desde el fondo, tema claro.
+1. **Prototipo 0.1 (hecho):** barra flotante y pliegue en el monitor principal, detector del modo juego, configuración, registro, inicio con Windows. Medir el consumo real.
+2. **0.2 (en pruebas):** diseño «Ola» (la barra sube a todo el borde con una ventana maximizada), colocación automática por monitor con ajustes por monitor, barras ocultas con pestaña, ocultar la barra de tareas de Windows con restauración automática. La bandeja del sistema propia pasa a 0.3; mientras, un clic en el pliegue enseña la de Windows.
+3. **0.3:** lanzador con la tecla Windows, bandeja del sistema en el pliegue, colores desde el fondo, tema claro.
 4. **0.4:** dashboard, cambio rápido de audio, estado «en directo» por WebSocket de OBS.
 5. **0.5:** centro de notificaciones, widgets, app de ajustes, iconos propios.

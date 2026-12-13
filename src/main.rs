@@ -1,9 +1,9 @@
 //! SharkCustom: a lightweight personalization layer for Windows.
-//! Prototype 0.1: floating bar, time/date fold and game mode detector.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod config;
 mod gamemode;
+mod layout;
 mod log;
 
 #[cfg(windows)]
@@ -17,9 +17,13 @@ mod bar;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod monitors;
+#[cfg(windows)]
 mod pill;
 #[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod taskbar;
 #[cfg(windows)]
 mod winutil;
 
@@ -30,21 +34,32 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
-    app::run();
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("--vigilante") => {
+            if let Some(pid) = args.get(2).and_then(|p| p.parse().ok()) {
+                taskbar::run_watchdog(pid);
+            }
+        }
+        Some("--restaurar") => taskbar::restore(),
+        _ => app::run(),
+    }
 }
 
 #[cfg(windows)]
 mod app {
-    use crate::appbar::{AppBar, Edge};
-    use crate::bar::{Bar, Click};
+    use crate::appbar::{self, AppBar};
+    use crate::apps::{self, PinnedApp, Running};
+    use crate::bar::{self, Bar, Click, Ctx};
     use crate::config::{self, Config};
     use crate::gamemode::{Detector, Inputs, Status};
     use crate::gfx::Gfx;
+    use crate::layout::{self, Edge, Mode};
     use crate::pill::{self, Pill};
     use crate::sensors::{self, GpuSampler, ProcessScanner};
-    use crate::winutil::*;
+    use crate::{monitors, taskbar, winutil::*};
     use std::cell::RefCell;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::time::Instant;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -64,10 +79,12 @@ mod app {
     use windows::core::{PCWSTR, w};
 
     const WM_APP_EVAL: u32 = WM_APP + 1;
+    const WM_APP_WINDOWS: u32 = WM_APP + 2;
     const WM_MOUSELEAVE: u32 = 0x02A3;
     const TIMER_TICK: usize = 1;
     const TIMER_RUNNING: usize = 2;
     const TIMER_REBUILD: usize = 3;
+    const TIMER_MINUTE: usize = 4;
 
     const CMD_RELOAD: i32 = 1;
     const CMD_EDIT: i32 = 2;
@@ -75,10 +92,13 @@ mod app {
     const CMD_USAGE: i32 = 4;
     const CMD_LOG: i32 = 5;
     const CMD_AUTOSTART: i32 = 6;
+    const CMD_TASKBAR: i32 = 7;
     const CMD_EXIT: i32 = 9;
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static SHELLHOOK_MSG: AtomicIsize = AtomicIsize::new(0);
+    static TASKBAR_CREATED_MSG: AtomicIsize = AtomicIsize::new(0);
+    static WINDOWS_PENDING: AtomicBool = AtomicBool::new(false);
 
     thread_local! {
         static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -87,8 +107,9 @@ mod app {
     struct App {
         cfg: Config,
         gfx: Gfx,
-        main: HWND,
-        bar: Option<Bar>,
+        apps: Vec<PinnedApp>,
+        running: Running,
+        bars: Vec<Bar>,
         pill: Option<Pill>,
         reserves: Vec<AppBar>,
         detector: Detector,
@@ -97,14 +118,29 @@ mod app {
         processes: Vec<String>,
         gpu_top: Option<(f64, String)>,
         status: Option<Status>,
+        taskbar_hidden: bool,
+        taskbar_peek: bool,
         tick: u64,
         own_pid: u32,
         started: Instant,
     }
 
+    impl Drop for App {
+        fn drop(&mut self) {
+            self.reserves.clear();
+            if self.taskbar_hidden {
+                taskbar::restore();
+            }
+        }
+    }
+
     /// Runs `f` on the app state if it is not already in use (re-entrant messages are skipped).
     fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
         APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+    }
+
+    fn main_hwnd() -> HWND {
+        HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut _)
     }
 
     pub fn run() {
@@ -157,12 +193,25 @@ mod app {
         };
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
+        // Taskbar: recover from a previous crash, or hide it with a watchdog behind us.
+        let mut taskbar_hidden = false;
+        if cfg.barra.ocultar_barra_windows {
+            taskbar::spawn_watchdog();
+            taskbar::hide();
+            taskbar_hidden = true;
+        } else if taskbar::needs_recovery() {
+            taskbar::restore();
+        }
+
+        let apps = apps::load_pinned(&cfg.barra.apps, &gfx);
+        crate::log!("{} apps fijadas", apps.len());
         let detector = Detector::new(cfg.modo_juego.clone());
         let mut app = App {
             cfg,
             gfx,
-            main,
-            bar: None,
+            apps,
+            running: apps::running_windows(),
+            bars: Vec::new(),
             pill: None,
             reserves: Vec::new(),
             detector,
@@ -171,11 +220,12 @@ mod app {
             processes: Vec::new(),
             gpu_top: None,
             status: None,
+            taskbar_hidden,
+            taskbar_peek: false,
             tick: 0,
             own_pid: unsafe { GetCurrentProcessId() },
             started: Instant::now(),
         };
-        app.build();
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
         } else {
@@ -185,94 +235,182 @@ mod app {
             crate::log!("No pude leer el uso de la GPU: el umbral de GPU queda desactivado");
         }
         app.processes = app.scanner.scan();
+        app.build();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
-        let hook: HWINEVENTHOOK;
+        let hooks: Vec<HWINEVENTHOOK>;
         unsafe {
             SetTimer(Some(main), TIMER_TICK, 1000, None);
+            SetTimer(Some(main), TIMER_MINUTE, pill::ms_to_next_minute(), None);
             let shell_msg = RegisterWindowMessageW(w!("SHELLHOOK"));
             SHELLHOOK_MSG.store(shell_msg as isize, Ordering::Relaxed);
+            TASKBAR_CREATED_MSG.store(taskbar::taskbar_created_msg() as isize, Ordering::Relaxed);
             let _ = RegisterShellHookWindow(main);
-            hook = SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                None,
-                Some(on_foreground),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            );
-            with_app(|a| a.evaluate(true));
+            let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+            hooks = vec![
+                SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    None,
+                    Some(on_foreground),
+                    0,
+                    0,
+                    flags,
+                ),
+                SetWinEventHook(
+                    EVENT_SYSTEM_MINIMIZESTART,
+                    EVENT_SYSTEM_MINIMIZEEND,
+                    None,
+                    Some(on_window_change),
+                    0,
+                    0,
+                    flags,
+                ),
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    None,
+                    Some(on_window_change),
+                    0,
+                    0,
+                    flags,
+                ),
+                SetWinEventHook(
+                    EVENT_OBJECT_DESTROY,
+                    EVENT_OBJECT_HIDE,
+                    None,
+                    Some(on_window_change),
+                    0,
+                    0,
+                    flags,
+                ),
+            ];
+            with_app(|a| {
+                a.evaluate(true);
+                a.update_maximized();
+            });
 
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let _ = UnhookWinEvent(hook);
+            for h in hooks {
+                let _ = UnhookWinEvent(h);
+            }
         }
-        // Dropping the app releases the reserved screen space.
+        // Dropping the app releases the reserved screen space and gives the taskbar back.
         APP.with(|a| a.borrow_mut().take());
         crate::log!("SharkCustom cerrado");
     }
 
     impl App {
-        /// (Re)creates the bar, the pill and the reserved screen strips.
+        fn ctx(&self) -> Ctx<'_> {
+            Ctx {
+                gfx: &self.gfx,
+                apps: &self.apps,
+                running: &self.running,
+            }
+        }
+
+        /// (Re)creates one bar per monitor, the pill and the reserved screen strips.
         fn build(&mut self) {
             self.teardown();
-            let monitor = primary_monitor();
-            unsafe {
-                if let Ok(h) = create_overlay(w!("SharkCustomBarra"), w!("SharkCustom barra")) {
-                    let bar = Bar::new(h, &self.cfg, &self.gfx, monitor);
-                    if self.cfg.barra.reservar_espacio {
-                        let edge = if self.cfg.bar_is_vertical() {
-                            Edge::Left
-                        } else {
-                            Edge::Bottom
-                        };
-                        self.reserves.extend(AppBar::new(edge, bar.strip, monitor));
-                    }
-                    self.bar = Some(bar);
+            let mons = monitors::list();
+            let infos: Vec<layout::MonInfo> = mons.iter().map(|m| m.info.clone()).collect();
+            let main_edge = layout::parse_edge(&self.cfg.barra.posicion).unwrap_or(Edge::Left);
+            let auto = layout::auto_layout(&infos, main_edge);
+            for (m, (mut mode, mut edge)) in mons.iter().zip(auto) {
+                if let Some(o) = self.cfg.monitores.get(&m.info.name) {
+                    mode = o
+                        .modo
+                        .as_deref()
+                        .and_then(layout::parse_mode)
+                        .unwrap_or(mode);
+                    edge = o
+                        .posicion
+                        .as_deref()
+                        .and_then(layout::parse_edge)
+                        .unwrap_or(edge);
                 }
-                if self.cfg.pliegue.mostrar
-                    && let Ok(h) =
-                        create_overlay(w!("SharkCustomPliegue"), w!("SharkCustom pliegue"))
-                {
-                    let pill = Pill::new(h, &self.cfg, monitor);
-                    if self.cfg.pliegue.reservar_espacio {
-                        self.reserves
-                            .extend(AppBar::new(Edge::Top, pill.height, monitor));
-                    }
-                    self.pill = Some(pill);
-                }
-                let _ = SetWindowPos(
-                    self.main,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+                let (l, t, r, b) = m.info.rect;
+                crate::log!(
+                    "Monitor {}: {}x{} en ({}, {}){}{} -> barra {} en {}",
+                    m.info.name,
+                    r - l,
+                    b - t,
+                    l,
+                    t,
+                    if m.info.primary { ", principal" } else { "" },
+                    if m.info.tablet {
+                        ", pantalla con lápiz o táctil"
+                    } else {
+                        ""
+                    },
+                    layout::mode_name(mode),
+                    layout::edge_name(edge)
                 );
-            }
-            let sleeping =
-                self.status.as_ref().and_then(|s| s.sleeping_monitor) == Some(monitor.0 as isize);
-            if !sleeping {
-                if let Some(b) = &mut self.bar {
-                    b.place(&self.gfx);
+                if mode == Mode::Off {
+                    continue;
                 }
-                if let Some(p) = &mut self.pill {
-                    p.update(&self.gfx);
+                let Ok(h) = create_overlay(w!("SharkCustomBarra"), w!("SharkCustom barra")) else {
+                    continue;
+                };
+                let bar = Bar::new(
+                    h,
+                    &self.cfg,
+                    m.handle,
+                    mode,
+                    edge,
+                    m.info.primary,
+                    self.apps.len(),
+                );
+                if mode == Mode::Visible && self.cfg.barra.reservar_espacio {
+                    let e = match edge {
+                        Edge::Left => appbar::Edge::Left,
+                        Edge::Right => appbar::Edge::Right,
+                        Edge::Bottom => appbar::Edge::Bottom,
+                    };
+                    self.reserves
+                        .extend(AppBar::new(e, bar.reserve(), m.handle));
+                }
+                self.bars.push(bar);
+            }
+            if self.cfg.pliegue.mostrar
+                && let Some(primary) = mons.iter().find(|m| m.info.primary)
+                && let Ok(h) = create_overlay(w!("SharkCustomPliegue"), w!("SharkCustom pliegue"))
+            {
+                let pill = Pill::new(h, &self.cfg, primary.handle);
+                if self.cfg.pliegue.reservar_espacio {
+                    self.reserves.extend(AppBar::new(
+                        appbar::Edge::Top,
+                        pill.height,
+                        primary.handle,
+                    ));
+                }
+                self.pill = Some(pill);
+            }
+            let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
+            let ctx = Ctx {
+                gfx: &self.gfx,
+                apps: &self.apps,
+                running: &self.running,
+            };
+            for b in &mut self.bars {
+                if Some(b.monitor.0 as isize) != sleeping {
+                    b.wake(&ctx);
                 }
             }
+            self.refresh_pill();
             if let Some(s) = self.status.clone() {
                 self.apply(&s);
             }
+            self.update_maximized();
         }
 
         fn teardown(&mut self) {
             self.reserves.clear();
-            if let Some(b) = self.bar.take() {
+            for b in self.bars.drain(..) {
                 unsafe {
                     let _ = DestroyWindow(b.hwnd);
                 }
@@ -284,12 +422,61 @@ mod app {
             }
         }
 
+        fn primary_bar(&self) -> Option<&Bar> {
+            self.bars.iter().find(|b| b.primary)
+        }
+
+        /// Shows the pill unless its monitor sleeps or the wave there has risen.
+        fn refresh_pill(&mut self) {
+            let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
+            let risen = self.primary_bar().is_some_and(|b| b.is_risen())
+                && !self.cfg.pliegue.reservar_espacio;
+            let Some(p) = &mut self.pill else { return };
+            let hide = risen || Some(p.monitor.0 as isize) == sleeping;
+            if hide {
+                if p.is_awake() {
+                    p.sleep();
+                }
+            } else {
+                p.update(&self.gfx);
+            }
+        }
+
+        fn update_maximized(&mut self) {
+            let max = apps::maximized_monitors();
+            let ctx = Ctx {
+                gfx: &self.gfx,
+                apps: &self.apps,
+                running: &self.running,
+            };
+            let mut changed = false;
+            for b in &mut self.bars {
+                let r = max.contains(&(b.monitor.0 as isize));
+                if r != b.is_risen() {
+                    changed = true;
+                }
+                b.set_risen(r, &ctx);
+            }
+            if changed {
+                self.refresh_pill();
+            }
+        }
+
         fn reload(&mut self) {
             let (cfg, err) = Config::load();
             if let Some(e) = &err {
                 crate::log!("{e}");
                 message_box(e);
             }
+            if cfg.barra.ocultar_barra_windows && !self.taskbar_hidden {
+                taskbar::spawn_watchdog();
+                taskbar::hide();
+                self.taskbar_hidden = true;
+            } else if !cfg.barra.ocultar_barra_windows && self.taskbar_hidden {
+                taskbar::restore();
+                self.taskbar_hidden = false;
+            }
+            self.apps = apps::load_pinned(&cfg.barra.apps, &self.gfx);
             self.cfg = cfg;
             self.detector = Detector::new(self.cfg.modo_juego.clone());
             self.gpu = if self.cfg.modo_juego.umbral_gpu > 0 {
@@ -345,28 +532,31 @@ mod app {
                 }
                 self.apply(&status);
                 self.status = Some(status);
+                self.refresh_pill();
             }
         }
 
         fn apply(&mut self, s: &Status) {
-            let gfx = &self.gfx;
-            if let Some(bar) = &mut self.bar {
-                let asleep = s.sleeping_monitor == Some(bar.monitor.0 as isize);
-                if asleep && bar.is_awake() {
-                    bar.sleep();
-                    if let Some(p) = &mut self.pill {
-                        p.sleep();
-                    }
-                    unsafe {
-                        let _ = EmptyWorkingSet(GetCurrentProcess());
-                    }
-                } else if !asleep && !bar.is_awake() {
-                    bar.place(gfx);
-                    if let Some(p) = &mut self.pill {
-                        p.update(gfx);
-                    }
+            let ctx = Ctx {
+                gfx: &self.gfx,
+                apps: &self.apps,
+                running: &self.running,
+            };
+            let mut slept = false;
+            for b in &mut self.bars {
+                let asleep = s.sleeping_monitor == Some(b.monitor.0 as isize);
+                if asleep && b.is_awake() {
+                    b.sleep();
+                    slept = true;
+                } else if !asleep && !b.is_awake() {
+                    b.wake(&ctx);
                 }
-                bar.set_level(s.level, gfx);
+                b.set_level(s.level, &ctx);
+            }
+            if slept {
+                unsafe {
+                    let _ = EmptyWorkingSet(GetCurrentProcess());
+                }
             }
             let hide = s.obs && self.cfg.modo_juego.ocultar_en_captura_con_obs;
             let affinity = if hide {
@@ -375,7 +565,7 @@ mod app {
                 WDA_NONE
             };
             for h in self
-                .bar
+                .bars
                 .iter()
                 .map(|b| b.hwnd)
                 .chain(self.pill.iter().map(|p| p.hwnd))
@@ -383,6 +573,30 @@ mod app {
                 unsafe {
                     let _ = SetWindowDisplayAffinity(h, affinity);
                 }
+            }
+        }
+
+        fn minute(&mut self) {
+            if self.pill.as_ref().is_some_and(|p| p.is_awake())
+                && let Some(p) = &mut self.pill
+            {
+                p.update(&self.gfx);
+            }
+            let ctx = self.ctx();
+            for b in self.bars.iter().filter(|b| b.primary && b.is_risen()) {
+                b.draw(&ctx);
+            }
+        }
+
+        fn toggle_taskbar_peek(&mut self) {
+            if !self.taskbar_hidden {
+                return;
+            }
+            self.taskbar_peek = !self.taskbar_peek;
+            if self.taskbar_peek {
+                taskbar::show_temporarily();
+            } else {
+                taskbar::keep_hidden();
             }
         }
 
@@ -395,6 +609,7 @@ mod app {
                 CMD_FOLDER => shell_open(&dir.to_string_lossy()),
                 CMD_USAGE => message_box(&self.usage_report()),
                 CMD_AUTOSTART => crate::autostart::set(!crate::autostart::is_enabled()),
+                CMD_TASKBAR => self.toggle_taskbar_peek(),
                 CMD_EXIT => unsafe { PostQuitMessage(0) },
                 _ => {}
             }
@@ -429,15 +644,31 @@ mod app {
                     .map(|s| format!("{:?}", s.level))
                     .unwrap_or_else(|| "-".into());
                 format!(
-                    "Consumo de SharkCustom\n\nRAM en uso: {:.1} MB\nRAM privada: {:.1} MB\nCPU usada: {:.2} s en {:.0} min (media {:.2} % de un núcleo)\nEstado del modo juego: {}",
+                    "Consumo de SharkCustom\n\nRAM en uso: {:.1} MB\nRAM privada: {:.1} MB\nCPU usada: {:.2} s en {:.0} min (media {:.2} % de un núcleo)\nBarras: {}\nEstado del modo juego: {}",
                     pmc.WorkingSetSize as f64 / 1_048_576.0,
                     pmc.PrivateUsage as f64 / 1_048_576.0,
                     cpu,
                     up / 60.0,
                     cpu / up * 100.0,
+                    self.bars.len(),
                     level
                 )
             }
+        }
+
+        fn bar_index(&self, hwnd: HWND) -> Option<usize> {
+            self.bars.iter().position(|b| b.hwnd == hwnd)
+        }
+
+        /// Runs `f` on the bar that owns `hwnd`, with the shared drawing context.
+        fn on_bar<R>(&mut self, hwnd: HWND, f: impl FnOnce(&mut Bar, &Ctx) -> R) -> Option<R> {
+            let i = self.bar_index(hwnd)?;
+            let ctx = Ctx {
+                gfx: &self.gfx,
+                apps: &self.apps,
+                running: &self.running,
+            };
+            Some(f(&mut self.bars[i], &ctx))
         }
     }
 
@@ -481,50 +712,35 @@ mod app {
         }
     }
 
-    fn show_menu(owner: HWND, x: i32, y: i32) -> i32 {
+    fn show_menu(owner: HWND, x: i32, y: i32, taskbar_hidden: bool) -> i32 {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return 0;
             };
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_RELOAD as usize,
-                w!("Recargar configuración"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_EDIT as usize,
-                w!("Editar configuración"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_FOLDER as usize,
-                w!("Abrir carpeta de SharkCustom"),
-            );
+            let item = |id: i32, text: PCWSTR, flags: MENU_ITEM_FLAGS| {
+                let _ = AppendMenuW(menu, MF_STRING | flags, id as usize, text);
+            };
+            item(CMD_RELOAD, w!("Recargar configuración"), MF_STRING);
+            item(CMD_EDIT, w!("Editar configuración"), MF_STRING);
+            item(CMD_FOLDER, w!("Abrir carpeta de SharkCustom"), MF_STRING);
             let auto = if crate::autostart::is_enabled() {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
             };
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | auto,
-                CMD_AUTOSTART as usize,
-                w!("Iniciar con Windows"),
-            );
+            item(CMD_AUTOSTART, w!("Iniciar con Windows"), auto);
+            if taskbar_hidden {
+                item(
+                    CMD_TASKBAR,
+                    w!("Mostrar u ocultar la barra de Windows"),
+                    MF_STRING,
+                );
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, CMD_USAGE as usize, w!("Ver consumo"));
-            let _ = AppendMenuW(menu, MF_STRING, CMD_LOG as usize, w!("Ver registro"));
+            item(CMD_USAGE, w!("Ver consumo"), MF_STRING);
+            item(CMD_LOG, w!("Ver registro"), MF_STRING);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_EXIT as usize,
-                w!("Salir de SharkCustom"),
-            );
+            item(CMD_EXIT, w!("Salir de SharkCustom"), MF_STRING);
             let _ = SetForegroundWindow(owner);
             let cmd = TrackPopupMenu(
                 menu,
@@ -550,31 +766,77 @@ mod app {
         _: u32,
         _: u32,
     ) {
-        let main = HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut _);
         unsafe {
-            let _ = PostMessageW(Some(main), WM_APP_EVAL, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(main_hwnd()), WM_APP_EVAL, WPARAM(0), LPARAM(0));
+        }
+        post_window_change();
+    }
+
+    /// Window moved, resized, minimized, shown or destroyed: re-check maximized windows.
+    /// Cursor and caret events are ignored right here, and at most one check is queued.
+    unsafe extern "system" fn on_window_change(
+        _: HWINEVENTHOOK,
+        _: u32,
+        hwnd: HWND,
+        id_object: i32,
+        id_child: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.is_invalid() {
+            return;
+        }
+        post_window_change();
+    }
+
+    fn post_window_change() {
+        if !WINDOWS_PENDING.swap(true, Ordering::Relaxed) {
+            unsafe {
+                let _ = PostMessageW(Some(main_hwnd()), WM_APP_WINDOWS, WPARAM(0), LPARAM(0));
+            }
         }
     }
 
     unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let shell = SHELLHOOK_MSG.load(Ordering::Relaxed) as u32;
+        let tb_created = TASKBAR_CREATED_MSG.load(Ordering::Relaxed) as u32;
         match msg {
             WM_TIMER => {
                 match wp.0 {
                     TIMER_TICK => {
-                        with_app(|a| a.evaluate(true));
+                        with_app(|a| {
+                            a.evaluate(true);
+                            if a.taskbar_hidden && !a.taskbar_peek {
+                                taskbar::keep_hidden();
+                            }
+                        });
                     }
                     TIMER_RUNNING => unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_RUNNING);
                         with_app(|a| {
-                            if let Some(b) = &mut a.bar {
-                                b.refresh_running(&a.gfx);
+                            let new = apps::running_windows();
+                            let changed = a.apps.iter().any(|p| {
+                                a.running.contains_key(&p.target) != new.contains_key(&p.target)
+                            });
+                            a.running = new;
+                            if changed {
+                                let ctx = a.ctx();
+                                a.bars.iter().for_each(|b| b.draw(&ctx));
                             }
                         });
                     },
                     TIMER_REBUILD => unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_REBUILD);
-                        with_app(|a| a.build());
+                        with_app(|a| {
+                            if a.taskbar_hidden {
+                                taskbar::hide();
+                            }
+                            a.build();
+                        });
+                    },
+                    TIMER_MINUTE => unsafe {
+                        SetTimer(Some(hwnd), TIMER_MINUTE, pill::ms_to_next_minute(), None);
+                        with_app(|a| a.minute());
                     },
                     _ => {}
                 }
@@ -582,6 +844,11 @@ mod app {
             }
             WM_APP_EVAL => {
                 with_app(|a| a.evaluate(false));
+                LRESULT(0)
+            }
+            WM_APP_WINDOWS => {
+                WINDOWS_PENDING.store(false, Ordering::Relaxed);
+                with_app(|a| a.update_maximized());
                 LRESULT(0)
             }
             WM_DISPLAYCHANGE => unsafe {
@@ -592,8 +859,12 @@ mod app {
                 APP.with(|a| a.try_borrow_mut().map(|mut g| g.take()).ok());
                 LRESULT(0)
             }
+            m if m == tb_created && tb_created != 0 => unsafe {
+                // Explorer restarted: hide its new taskbar and redo our reservations.
+                SetTimer(Some(hwnd), TIMER_REBUILD, 1500, None);
+                LRESULT(0)
+            },
             m if m == shell && shell != 0 => {
-                // A window was created, destroyed or activated: refresh "running" dots soon.
                 unsafe { SetTimer(Some(hwnd), TIMER_RUNNING, 300, None) };
                 LRESULT(0)
             }
@@ -606,26 +877,26 @@ mod app {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp.0);
-                with_app(|a| {
-                    if let Some(b) = &mut a.bar {
-                        b.mouse_move(x, y, &a.gfx);
-                    }
-                });
+                with_app(|a| a.on_bar(hwnd, |b, c| b.mouse_move(x, y, c)));
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
-                with_app(|a| {
-                    if let Some(b) = &mut a.bar {
-                        b.mouse_leave(&a.gfx);
-                    }
-                });
+                with_app(|a| a.on_bar(hwnd, |b, c| b.mouse_leave(c)));
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                match wp.0 {
+                    bar::TIMER_ANIM => with_app(|a| a.on_bar(hwnd, |b, c| b.anim_step(c))),
+                    bar::TIMER_COLLAPSE => with_app(|a| a.on_bar(hwnd, |b, c| b.collapse(c))),
+                    _ => None,
+                };
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
-                let click = with_app(|a| a.bar.as_mut().map(|b| b.click(x, y))).flatten();
-                if let Some(Click::Menu(sx, sy)) = click {
-                    let cmd = show_menu(hwnd, sx, sy);
+                let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
+                if let Some((Some(Click::Menu(sx, sy)), tb)) = res {
+                    let cmd = show_menu(hwnd, sx, sy, tb);
                     if cmd != 0 {
                         with_app(|a| a.command(cmd));
                     }
@@ -633,8 +904,7 @@ mod app {
                 LRESULT(0)
             }
             WM_DPICHANGED => {
-                let main = HWND(MAIN_HWND.load(Ordering::Relaxed) as *mut _);
-                unsafe { SetTimer(Some(main), TIMER_REBUILD, 500, None) };
+                unsafe { SetTimer(Some(main_hwnd()), TIMER_REBUILD, 500, None) };
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -644,14 +914,8 @@ mod app {
     unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-            WM_TIMER if wp.0 == pill::TIMER_MINUTE => {
-                with_app(|a| {
-                    if let Some(p) = &mut a.pill
-                        && p.is_awake()
-                    {
-                        p.update(&a.gfx);
-                    }
-                });
+            WM_LBUTTONUP => {
+                with_app(|a| a.toggle_taskbar_peek());
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

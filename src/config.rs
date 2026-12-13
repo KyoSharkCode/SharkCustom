@@ -2,6 +2,7 @@
 //! Keys are in Spanish because the user edits this file by hand.
 
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -12,6 +13,17 @@ pub struct Config {
     pub barra: BarConfig,
     pub pliegue: PillConfig,
     pub modo_juego: GameModeConfig,
+    /// Per-monitor overrides, keyed by Windows' display name (e.g. "\\\\.\\DISPLAY1").
+    pub monitores: HashMap<String, MonitorOverride>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MonitorOverride {
+    /// "visible", "oculta" or "sin_barra".
+    pub modo: Option<String>,
+    /// "izquierda", "derecha" or "abajo".
+    pub posicion: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -28,8 +40,10 @@ pub struct Appearance {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct BarConfig {
-    /// "izquierda" (vertical, left edge) or "abajo" (horizontal, bottom-left).
+    /// Edge of the main monitor: "izquierda", "derecha" or "abajo".
     pub posicion: String,
+    /// Hides the Windows taskbar while SharkCustom runs.
+    pub ocultar_barra_windows: bool,
     /// Reserves screen space so maximized windows never go under the bar.
     pub reservar_espacio: bool,
     /// Pinned apps: paths to .exe or .lnk files. Empty = reuse the Windows taskbar pins.
@@ -81,6 +95,7 @@ impl Default for BarConfig {
             posicion: "izquierda".into(),
             reservar_espacio: true,
             apps: Vec::new(),
+            ocultar_barra_windows: true,
         }
     }
 }
@@ -117,10 +132,6 @@ impl Config {
 
     pub fn opacity(&self) -> f32 {
         self.apariencia.opacidad.clamp(40, 100) as f32 / 100.0
-    }
-
-    pub fn bar_is_vertical(&self) -> bool {
-        !self.barra.posicion.trim().eq_ignore_ascii_case("abajo")
     }
 
     /// Loads the config file, creating it with defaults on first run.
@@ -205,7 +216,7 @@ const DEFAULT_HEAVY: [&str; 6] = [
     "unrealeditor.exe",
 ];
 
-pub const DEFAULT_FILE: &str = r##"# Configuración de SharkCustom (prototipo 0.1)
+pub const DEFAULT_FILE: &str = r##"# Configuración de SharkCustom (0.2)
 # Cambia lo que quieras, guarda y elige "Recargar configuración"
 # en el menú del logo (clic en el botón de arriba de la barra).
 
@@ -215,15 +226,16 @@ opacidad = 72              # de 40 (muy transparente) a 100 (opaca)
 mostrar_estado = true      # punto al final de la barra: azul = normal, ámbar = ligero
 
 [barra]
-posicion = "izquierda"     # "izquierda" o "abajo"
-reservar_espacio = true    # las ventanas maximizadas no se meten debajo de la barra
+posicion = "izquierda"     # borde del monitor principal: "izquierda", "derecha" o "abajo"
+ocultar_barra_windows = true   # oculta la barra de tareas de Windows mientras SharkCustom está abierto
+reservar_espacio = true    # las ventanas maximizadas se apoyan en la barra, sin meterse debajo
 # Apps fijadas: rutas a .exe o accesos directos .lnk.
 # Si lo dejas vacío, se usan las mismas que tienes fijadas en la barra de Windows.
 apps = []
 
 [pliegue]
-mostrar = true             # hora y fecha arriba a la derecha
-reservar_espacio = true    # deja una franja arriba para no tapar los botones de las ventanas maximizadas
+mostrar = true             # hora y fecha arriba a la derecha (clic: muestra u oculta la barra de Windows)
+reservar_espacio = false   # true = deja una franja arriba; con false el pliegue se esconde al maximizar
 
 [modo_juego]
 activo = true
@@ -238,6 +250,14 @@ apps_pesadas = ["blender.exe", "resolve.exe", "vrserver.exe", "vrmonitor.exe", "
 umbral_gpu = 70            # modo ligero si otro programa usa más de este % de la GPU... (0 = desactivado)
 umbral_gpu_seg = 10        # ...durante estos segundos seguidos
 ocultar_en_captura_con_obs = true   # con OBS abierto, SharkCustom no sale en la captura de pantalla
+
+# Monitores: SharkCustom los coloca solo (el principal visible, los demás ocultos con
+# pestaña en su borde exterior y las tabletas con pantalla sin barra). Para cambiar uno,
+# mira su nombre en el registro y añade una sección así:
+#
+# [monitores.'\\.\DISPLAY1']
+# modo = "oculta"          # "visible", "oculta" o "sin_barra"
+# posicion = "derecha"     # "izquierda", "derecha" o "abajo"
 "##;
 
 #[cfg(test)]
@@ -249,15 +269,27 @@ mod tests {
         let c: Config = toml::from_str(DEFAULT_FILE).unwrap();
         assert_eq!(c.modo_juego.no_juegos.len(), DEFAULT_NOT_GAMES.len());
         assert_eq!(c.modo_juego.umbral_gpu, 70);
-        assert!(c.bar_is_vertical());
+        assert_eq!(c.barra.posicion, "izquierda");
         assert!(c.modo_juego.no_juegos.contains(&"chrome.exe".to_string()));
     }
 
     #[test]
     fn partial_file_uses_defaults() {
         let c: Config = toml::from_str("[barra]\nposicion = \"abajo\"").unwrap();
-        assert!(!c.bar_is_vertical());
+        assert_eq!(c.barra.posicion, "abajo");
+        assert!(c.barra.ocultar_barra_windows);
         assert_eq!(c.modo_juego.espera_salir_seg, 5);
+    }
+
+    #[test]
+    fn monitor_override_parses() {
+        let c: Config = toml::from_str(
+            "[monitores.'\\\\.\\DISPLAY1']\nmodo = \"oculta\"\nposicion = \"derecha\"",
+        )
+        .unwrap();
+        let o = &c.monitores["\\\\.\\DISPLAY1"];
+        assert_eq!(o.modo.as_deref(), Some("oculta"));
+        assert_eq!(o.posicion.as_deref(), Some("derecha"));
     }
 
     #[test]
