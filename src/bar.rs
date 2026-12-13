@@ -749,6 +749,14 @@ impl Bar {
         }
     }
 
+    /// Index (in the app list) of the app under the point, if any.
+    pub fn app_at(&self, x: i32, y: i32) -> Option<usize> {
+        match self.hit(x, y).map(|i| self.elems[i].0) {
+            Some(Kind::App(i)) => Some(i),
+            _ => None,
+        }
+    }
+
     pub fn click(&mut self, x: i32, y: i32, ctx: &Ctx) -> Click {
         match self.hit(x, y).map(|i| self.elems[i].0) {
             Some(Kind::Logo) => {

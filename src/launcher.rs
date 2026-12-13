@@ -145,7 +145,7 @@ fn enumerate_apps() -> Vec<Entry> {
     out
 }
 
-fn app_icon(gfx: &Gfx, id: &str, size: i32) -> Option<ID2D1Bitmap1> {
+pub fn app_icon(gfx: &Gfx, id: &str, size: i32) -> Option<ID2D1Bitmap1> {
     unsafe {
         let path = wide(&format!("shell:AppsFolder\\{id}"));
         let item: IShellItemImageFactory =
@@ -408,6 +408,12 @@ impl Launcher {
             self.hover = h;
             self.draw(gfx, pinned);
         }
+    }
+
+    /// The list entry under the point (for the right-click menu).
+    pub fn act_at(&self, x: i32, y: i32) -> Option<Act> {
+        let i = self.hit(x, y)?;
+        (i < self.n_list).then(|| self.items[i].act.clone())
     }
 
     /// A click: returns what to do. Restart and shut down ask for a second click.

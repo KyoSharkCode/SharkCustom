@@ -22,40 +22,141 @@ pub struct PinnedApp {
     /// Lowercase executable path used to match running windows (empty if unknown, e.g. store apps).
     pub target: String,
     pub icon: Option<ID2D1Bitmap1>,
+    /// Set for apps pinned from the launcher: their id in shell:AppsFolder.
+    pub app_id: Option<String>,
+}
+
+/// One entry of the user's own pinned list (`fijadas.txt`).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Pin {
+    /// A file: shortcut or program.
+    Path(String),
+    /// An app from the launcher (shell:AppsFolder id) and its name.
+    App(String, String),
+}
+
+fn pins_path() -> PathBuf {
+    crate::config::data_dir().join("fijadas.txt")
+}
+
+/// The pinned list. Until the user pins or unpins something from SharkCustom, it is
+/// `[barra] apps` from the config, or else the same apps pinned on the Windows taskbar.
+pub fn load_pins(configured: &[String]) -> Vec<Pin> {
+    if let Ok(text) = std::fs::read_to_string(pins_path()) {
+        return text
+            .lines()
+            .filter_map(|l| {
+                let mut parts = l.split('\t');
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some("ruta"), Some(p), _) => Some(Pin::Path(p.to_string())),
+                    (Some("app"), Some(id), Some(name)) => {
+                        Some(Pin::App(id.to_string(), name.to_string()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+    }
+    let paths: Vec<PathBuf> = if configured.is_empty() {
+        taskbar_pins()
+    } else {
+        configured.iter().map(PathBuf::from).collect()
+    };
+    paths
+        .into_iter()
+        .map(|p| Pin::Path(p.to_string_lossy().to_string()))
+        .collect()
+}
+
+pub fn save_pins(pins: &[Pin]) {
+    let text: String = pins
+        .iter()
+        .map(|p| match p {
+            Pin::Path(path) => format!("ruta\t{path}\n"),
+            Pin::App(id, name) => format!("app\t{id}\t{name}\n"),
+        })
+        .collect();
+    if let Err(e) = std::fs::write(pins_path(), text) {
+        crate::log!("No pude guardar las apps fijadas: {e}");
+    }
+}
+
+/// Executable behind a shell:AppsFolder entry (empty for Store apps).
+pub fn app_target(id: &str) -> String {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    // PKEY_Link_TargetParsingPath
+    const KEY: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+        pid: 2,
+    };
+    unsafe {
+        let path = wide(&format!("shell:AppsFolder\\{id}"));
+        let Ok(item) =
+            SHCreateItemFromParsingName::<_, _, IShellItem2>(PCWSTR(path.as_ptr()), None)
+        else {
+            return String::new();
+        };
+        match item.GetString(&KEY) {
+            Ok(p) => {
+                let s = p.to_string().unwrap_or_default().to_lowercase();
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                s
+            }
+            Err(_) => String::new(),
+        }
+    }
+}
+
+/// Loads the pinned apps. Returns the pins that could be loaded (a deleted shortcut
+/// drops out) and their apps, in the same order.
+pub fn load_pinned(pins: &[Pin], gfx: &crate::gfx::Gfx) -> (Vec<Pin>, Vec<PinnedApp>) {
+    let mut kept = Vec::new();
+    let mut apps = Vec::new();
+    for pin in pins {
+        let app = match pin {
+            Pin::Path(p) => from_path(Path::new(p), gfx),
+            Pin::App(id, name) => Some(PinnedApp {
+                name: name.clone(),
+                launch: String::new(),
+                target: app_target(id),
+                icon: crate::launcher::app_icon(gfx, id, 128),
+                app_id: Some(id.clone()),
+            }),
+        };
+        if let Some(a) = app {
+            kept.push(pin.clone());
+            apps.push(a);
+        }
+    }
+    (kept, apps)
 }
 
 /// Executable path -> first visible top-level window of that program.
 pub type Running = HashMap<String, HWND>;
 
-pub fn load_pinned(configured: &[String], gfx: &crate::gfx::Gfx) -> Vec<PinnedApp> {
-    let mut paths: Vec<PathBuf> = configured.iter().map(PathBuf::from).collect();
-    if paths.is_empty() {
-        paths = taskbar_pins();
+fn from_path(p: &Path, gfx: &crate::gfx::Gfx) -> Option<PinnedApp> {
+    if !p.exists() {
+        return None;
     }
-    paths
-        .into_iter()
-        .filter(|p| p.exists())
-        .map(|p| {
-            let launch = p.to_string_lossy().to_string();
-            let is_lnk = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-            let target = if is_lnk {
-                resolve_lnk(&p).unwrap_or_default()
-            } else {
-                launch.to_lowercase()
-            };
-            let name = p
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let icon = file_icon(&launch).and_then(|h| gfx.icon_bitmap(h));
-            PinnedApp {
-                name,
-                launch,
-                target,
-                icon,
-            }
-        })
-        .collect()
+    let launch = p.to_string_lossy().to_string();
+    let is_lnk = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+    let target = if is_lnk {
+        resolve_lnk(p).unwrap_or_default()
+    } else {
+        launch.to_lowercase()
+    };
+    let name = p
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let icon = file_icon(&launch).and_then(|h| gfx.icon_bitmap(h));
+    Some(PinnedApp {
+        name,
+        launch,
+        target,
+        icon,
+        app_id: None,
+    })
 }
 
 /// An entry for a running program that is not pinned (shown after the pinned ones).
@@ -69,6 +170,7 @@ pub fn app_for_exe(path: &str, gfx: &crate::gfx::Gfx) -> PinnedApp {
         launch: path.to_string(),
         target: path.to_string(),
         icon: file_icon(path).and_then(|h| gfx.icon_bitmap(h)),
+        app_id: None,
     }
 }
 
@@ -205,6 +307,10 @@ pub fn activate_or_launch(app: &PinnedApp, running: &Running) {
                 }
                 let _ = SetForegroundWindow(hwnd);
             }
+            return;
+        }
+        if let Some(id) = &app.app_id {
+            crate::launcher::launch(id);
             return;
         }
         let w = wide(&app.launch);

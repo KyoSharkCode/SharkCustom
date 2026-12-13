@@ -54,7 +54,7 @@ fn main() {
 #[cfg(windows)]
 mod app {
     use crate::appbar::{self, AppBar};
-    use crate::apps::{self, PinnedApp, Running};
+    use crate::apps::{self, Pin, PinnedApp, Running};
     use crate::bar::{self, Bar, Click, Ctx};
     use crate::config::{self, Config};
     use crate::gamemode::{Detector, Inputs, Status};
@@ -140,6 +140,8 @@ mod app {
         rebuilds: Vec<Instant>,
         rebuilds_stopped: bool,
         launcher: Option<Launcher>,
+        /// The user's pinned list; `apps[..pinned]` are these, loaded.
+        pins: Vec<Pin>,
     }
 
     impl Drop for App {
@@ -222,7 +224,7 @@ mod app {
             taskbar::restore();
         }
 
-        let apps = apps::load_pinned(&cfg.barra.apps, &gfx);
+        let (pins, apps) = apps::load_pinned(&apps::load_pins(&cfg.barra.apps), &gfx);
         crate::log!("{} apps fijadas", apps.len());
         let detector = Detector::new(cfg.modo_juego.clone());
         let mut app = App {
@@ -248,6 +250,7 @@ mod app {
             rebuilds: Vec::new(),
             rebuilds_stopped: false,
             launcher: None,
+            pins,
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -563,7 +566,9 @@ mod app {
                 self.taskbar_hidden = false;
             }
             self.sync_taskbar_flag();
-            self.apps = apps::load_pinned(&cfg.barra.apps, &self.gfx);
+            let (pins, loaded) = apps::load_pinned(&apps::load_pins(&cfg.barra.apps), &self.gfx);
+            self.pins = pins;
+            self.apps = loaded;
             self.pinned = self.apps.len();
             self.sync_extras();
             self.cfg = cfg;
@@ -714,6 +719,63 @@ mod app {
             }
         }
 
+        /// Saves a new pinned list and refreshes the bars and the launcher.
+        fn set_pins(&mut self, pins: Vec<Pin>) {
+            apps::save_pins(&pins);
+            let (pins, loaded) = apps::load_pinned(&pins, &self.gfx);
+            self.pins = pins;
+            self.apps = loaded;
+            self.pinned = self.apps.len();
+            self.sync_extras();
+            let (p, e) = (self.pinned, self.apps.len() - self.pinned);
+            let ctx = Ctx {
+                gfx: &self.gfx,
+                apps: &self.apps,
+                running: &self.running,
+            };
+            for b in &mut self.bars {
+                b.set_apps(p, e, &ctx);
+            }
+            if let Some(l) = &mut self.launcher {
+                l.draw(&self.gfx, &self.apps[..self.pinned]);
+            }
+        }
+
+        /// Pins a launcher app or a running program, unless it is already pinned.
+        fn pin(&mut self, pin: Pin) {
+            let target = match &pin {
+                Pin::App(id, _) => apps::app_target(id),
+                Pin::Path(p) => p.to_lowercase(),
+            };
+            let dup = self.pins.contains(&pin)
+                || (!target.is_empty()
+                    && self.apps[..self.pinned].iter().any(|a| a.target == target));
+            if dup {
+                return;
+            }
+            let mut pins = self.pins.clone();
+            pins.push(pin);
+            crate::log!("App fijada");
+            self.set_pins(pins);
+        }
+
+        fn unpin(&mut self, i: usize) {
+            if i >= self.pins.len() {
+                return;
+            }
+            let mut pins = self.pins.clone();
+            pins.remove(i);
+            crate::log!("App quitada de la barra");
+            self.set_pins(pins);
+        }
+
+        /// Whether a launcher entry is already pinned (by id or by program).
+        fn is_pinned_app(&self, id: &str) -> bool {
+            self.pins
+                .iter()
+                .any(|p| matches!(p, Pin::App(x, _) if x == id))
+        }
+
         fn toggle_launcher(&mut self) {
             let Some(l) = &mut self.launcher else { return };
             if l.is_open() {
@@ -847,6 +909,36 @@ mod app {
                 PCWSTR::null(),
                 SW_SHOWNORMAL,
             );
+        }
+    }
+
+    /// Small right-click menu for an app: pin or unpin. Returns true if chosen.
+    fn pin_menu(owner: HWND, pinned: bool) -> bool {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return false;
+            };
+            let text = if pinned {
+                w!("Quitar de la barra")
+            } else {
+                w!("Fijar en la barra")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, 1, text);
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(owner);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                None,
+                owner,
+                None,
+            )
+            .0;
+            let _ = DestroyMenu(menu);
+            cmd == 1
         }
     }
 
@@ -1124,6 +1216,27 @@ mod app {
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
+                if msg == WM_RBUTTONUP {
+                    // Right click on an app: pin or unpin it.
+                    let hit = with_app(|a| {
+                        let i = a.bar_index(hwnd).and_then(|b| a.bars[b].app_at(x, y))?;
+                        let target = a.apps.get(i)?.target.clone();
+                        Some((i, i < a.pinned, target))
+                    })
+                    .flatten();
+                    if let Some((i, pinned, target)) = hit {
+                        if pin_menu(main_hwnd(), pinned) {
+                            with_app(|a| {
+                                if pinned {
+                                    a.unpin(i);
+                                } else if !target.is_empty() {
+                                    a.pin(Pin::Path(target));
+                                }
+                            });
+                        }
+                        return LRESULT(0);
+                    }
+                }
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
                 if let Some((Some(Click::Menu(sx, sy)), tb)) = res {
                     // Left click on the SharkCustom button: launcher. Right click: menu.
@@ -1206,6 +1319,41 @@ mod app {
                         l.mouse_move(x, y, &a.gfx, &a.apps[..a.pinned]);
                     }
                 });
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let hit = with_app(|a| {
+                    let act = a.launcher.as_ref()?.act_at(x, y)?;
+                    let pinned = match &act {
+                        Act::Pinned(_) => true,
+                        Act::App(id, _) => a.is_pinned_app(id),
+                        _ => return None,
+                    };
+                    Some((act, pinned))
+                })
+                .flatten();
+                if let Some((act, pinned)) = hit
+                    && pin_menu(hwnd, pinned)
+                {
+                    with_app(|a| match act {
+                        Act::Pinned(i) => a.unpin(i),
+                        Act::App(id, name) => {
+                            if pinned {
+                                if let Some(i) = a
+                                    .pins
+                                    .iter()
+                                    .position(|p| matches!(p, Pin::App(x, _) if *x == id))
+                                {
+                                    a.unpin(i);
+                                }
+                            } else {
+                                a.pin(Pin::App(id, name));
+                            }
+                        }
+                        _ => {}
+                    });
+                }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {

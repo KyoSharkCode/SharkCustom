@@ -6,6 +6,7 @@ Capa de personalización ligera para Windows 11: una barra flotante propia, un p
 
 ## Qué hace (0.3)
 
+- **Fijar apps:** clic derecho en una app del lanzador o de la barra → «Fijar en la barra» o «Quitar de la barra». La lista se guarda en `fijadas.txt`; hasta que fijes o quites algo, SharkCustom usa las mismas apps que tengas fijadas en la barra de Windows.
 - **Lanzador:** la tecla Windows (sola) o un clic en el botón de SharkCustom abre una ventana centrada para buscar cualquier app instalada, también las de la Tienda. Busca mientras escribes, sin importar tildes ni mayúsculas, y también por iniciales («os» encuentra OBS Studio). Flechas para moverte, Intro para abrir, Esc para cerrar. Sin escribir, enseña tus apps fijadas y las últimas que abriste. Abajo: ajustes de SharkCustom, bloquear, suspender, reiniciar y apagar (estos dos piden un segundo clic). Las combinaciones (Win+E, Win+Shift+S…) siguen funcionando, y con un juego en pantalla completa la tecla Windows vuelve a ser la de siempre. Se puede desactivar en `[lanzador]`.
 
 - **Barra «Ola»:** sale del borde de la pantalla con curvas hacia dentro. Lleva el botón de SharkCustom, tus apps fijadas con su icono y, tras una rayita, las apps abiertas que no tienes fijadas, con un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
