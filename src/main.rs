@@ -60,7 +60,7 @@ mod app {
     use crate::{monitors, taskbar, winutil::*};
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -123,6 +123,8 @@ mod app {
         tick: u64,
         own_pid: u32,
         started: Instant,
+        rebuilds: Vec<Instant>,
+        rebuilds_stopped: bool,
     }
 
     impl Drop for App {
@@ -225,6 +227,8 @@ mod app {
             tick: 0,
             own_pid: unsafe { GetCurrentProcessId() },
             started: Instant::now(),
+            rebuilds: Vec::new(),
+            rebuilds_stopped: false,
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -408,6 +412,30 @@ mod app {
             self.update_maximized();
         }
 
+        /// Safety net: if automatic rebuilds keep firing (more than 5 in 30 s), stop
+        /// them and give the Windows taskbar back so the user is never left without one.
+        fn too_many_rebuilds(&mut self) -> bool {
+            if self.rebuilds_stopped {
+                return true;
+            }
+            let now = Instant::now();
+            self.rebuilds
+                .retain(|t| now.duration_since(*t) < Duration::from_secs(30));
+            self.rebuilds.push(now);
+            if self.rebuilds.len() > 5 {
+                self.rebuilds_stopped = true;
+                if self.taskbar_hidden {
+                    taskbar::restore();
+                    self.taskbar_hidden = false;
+                }
+                crate::log!(
+                    "Demasiadas recolocaciones seguidas: las detengo y devuelvo la barra de Windows. Usa «Recargar configuración» para volver a intentarlo"
+                );
+                return true;
+            }
+            false
+        }
+
         fn teardown(&mut self) {
             self.reserves.clear();
             for b in self.bars.drain(..) {
@@ -463,6 +491,8 @@ mod app {
         }
 
         fn reload(&mut self) {
+            self.rebuilds.clear();
+            self.rebuilds_stopped = false;
             let (cfg, err) = Config::load();
             if let Some(e) = &err {
                 crate::log!("{e}");
@@ -828,6 +858,9 @@ mod app {
                     TIMER_REBUILD => unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_REBUILD);
                         with_app(|a| {
+                            if a.too_many_rebuilds() {
+                                return;
+                            }
                             if a.taskbar_hidden {
                                 taskbar::hide();
                             }
@@ -904,7 +937,15 @@ mod app {
                 LRESULT(0)
             }
             WM_DPICHANGED => {
-                unsafe { SetTimer(Some(main_hwnd()), TIMER_REBUILD, 500, None) };
+                // Windows sends this whenever we place a bar on a monitor with another
+                // scale. Only rebuild when the scale really differs from the one the bar
+                // was laid out for (the user changed it); otherwise building would trigger
+                // itself forever.
+                let new_dpi = (wp.0 & 0xFFFF) as u32;
+                let built = with_app(|a| a.bar_index(hwnd).map(|i| a.bars[i].dpi())).flatten();
+                if built.is_some_and(|d| d != new_dpi) {
+                    unsafe { SetTimer(Some(main_hwnd()), TIMER_REBUILD, 500, None) };
+                }
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

@@ -22,6 +22,7 @@ struct Data {
     edge: Edge,
     thickness: i32,
     monitor: HMONITOR,
+    applied: Option<RECT>,
 }
 
 pub struct AppBar {
@@ -53,6 +54,7 @@ impl AppBar {
                 edge,
                 thickness,
                 monitor,
+                applied: None,
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(data) as isize);
             let mut abd = base(hwnd);
@@ -92,11 +94,11 @@ fn base(hwnd: HWND) -> APPBARDATA {
 }
 
 unsafe fn set_pos(hwnd: HWND) {
-    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Data;
+    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Data;
     if p.is_null() {
         return;
     }
-    let d = unsafe { &*p };
+    let d = unsafe { &mut *p };
     let (mon, _) = monitor_rects(d.monitor);
     let mut abd = base(hwnd);
     abd.rc = mon;
@@ -115,7 +117,13 @@ unsafe fn set_pos(hwnd: HWND) {
     fit(&mut abd.rc);
     unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut abd) };
     fit(&mut abd.rc);
+    // Setting the same position again makes Windows notify every app bar, which
+    // then answers by setting theirs: skip it to avoid that ping-pong.
+    if d.applied == Some(abd.rc) {
+        return;
+    }
     unsafe { SHAppBarMessage(ABM_SETPOS, &mut abd) };
+    d.applied = Some(abd.rc);
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

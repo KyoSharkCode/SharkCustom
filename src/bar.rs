@@ -122,6 +122,11 @@ impl Bar {
         b
     }
 
+    /// DPI this bar was laid out for.
+    pub fn dpi(&self) -> u32 {
+        (self.scale * 96.0).round() as u32
+    }
+
     fn px(&self, v: f32) -> f32 {
         (v * self.scale).round()
     }
