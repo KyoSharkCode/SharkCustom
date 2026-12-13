@@ -18,7 +18,8 @@ No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo)
 - `main.rs`: arranque, ventanas, bucle de mensajes, menú y aplicación de estados.
 - `gamemode.rs`: lógica pura del modo juego (con tests). `sensors.rs`: lectura de Windows (ventana en primer plano, procesos, GPU por PDH).
 - `layout.rs`: colocación por monitor (lógica pura, con tests). `monitors.rs`: lista de monitores y tabletas.
-- `taskbar.rs`: ocultar y restaurar la barra de Windows; vigilante (`--vigilante <pid>`) y `--restaurar`.
+- `taskbar.rs`: ocultar (fantasma: capa transparente y sin clics + auto-ocultar) y restaurar la barra de Windows; vigilante (`--vigilante <pid>`) y `--restaurar`.
+- `tray.rs`: bandeja propia (ventana oculta `Shell_TrayWnd` delante de la de Explorer; anota iconos, reenvía todo a Explorer, incluidos los `SHAppBarMessage` con su memoria compartida). `traydata.rs`: lectura de los mensajes de `Shell_NotifyIcon` (lógica pura, con tests).
 - `bar.rs`, `pill.rs`: barra «Ola» (coordenadas canónicas: x = distancia al borde, y = a lo largo) y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
 - `launcher.rs`: lanzador (lista de apps de shell:AppsFolder en un hilo aparte, iconos, recientes en `recientes.txt`). `search.rs`: búsqueda (lógica pura, con tests). `winkey.rs`: tecla Windows con un gancho de teclado de bajo nivel (en nuestro proceso; se quita con juego a pantalla completa).
 - `apps.rs`: apps fijadas, iconos, ventanas abiertas. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.

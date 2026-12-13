@@ -72,6 +72,10 @@ pub struct PillConfig {
     /// The pill never reserves screen space: it hides while a window is maximized
     /// on its monitor. (`reservar_espacio` from 0.1 files is ignored.)
     pub mostrar: bool,
+    /// Shows the notification-area icons of background apps in the pill.
+    pub bandeja: bool,
+    /// Executable names whose tray icons are not shown (e.g. "OneDrive.exe").
+    pub bandeja_ocultar: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -117,7 +121,11 @@ impl Default for BarConfig {
 
 impl Default for PillConfig {
     fn default() -> Self {
-        Self { mostrar: true }
+        Self {
+            mostrar: true,
+            bandeja: true,
+            bandeja_ocultar: Vec::new(),
+        }
     }
 }
 
@@ -248,6 +256,8 @@ apps = []
 [pliegue]
 mostrar = true             # hora y fecha arriba a la derecha (clic: muestra u oculta la barra de Windows).
                            # Se esconde solo al maximizar una ventana y la hora baja al pie de la barra.
+bandeja = true             # iconos de las apps en segundo plano (clic: abrir; clic derecho: su menú).
+bandeja_ocultar = []       # programas cuyo icono no quieres ver, p. ej. ["OneDrive.exe"]
 
 [lanzador]
 tecla_windows = true       # la tecla Windows abre el lanzador de SharkCustom en vez del menú Inicio.
@@ -296,6 +306,7 @@ mod tests {
             toml::from_str("[pliegue]\nmostrar = true\nreservar_espacio = true\n").unwrap();
         assert!(cfg.pliegue.mostrar);
         assert!(cfg.lanzador.tecla_windows);
+        assert!(cfg.pliegue.bandeja);
     }
 
     #[test]

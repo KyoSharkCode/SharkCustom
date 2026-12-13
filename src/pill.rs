@@ -20,6 +20,10 @@ const MONTHS: [&str; 12] = [
 
 pub struct Pill {
     pub hwnd: HWND,
+    /// Tray icon bitmaps: (app window, icon id), picture revision, bitmap.
+    icons: Vec<((u32, u32), u32, ID2D1Bitmap1)>,
+    /// Horizontal span of each tray icon, for clicks.
+    hits: Vec<(i32, i32, (u32, u32))>,
     surface: Option<Surface>,
     scale: f32,
     opacity: f32,
@@ -54,6 +58,8 @@ impl Pill {
         let scale = monitor_scale(monitor);
         Pill {
             hwnd,
+            icons: Vec::new(),
+            hits: Vec::new(),
             surface: None,
             scale,
             opacity: cfg.opacity(),
@@ -66,8 +72,36 @@ impl Pill {
         (v * self.scale).round()
     }
 
+    /// Keeps a bitmap for each tray icon, converting only new or changed pictures.
+    fn sync_icons(&mut self, gfx: &Gfx, tray: &[crate::tray::Visible]) {
+        let mut next = Vec::with_capacity(tray.len());
+        for t in tray {
+            let cached = self
+                .icons
+                .iter()
+                .position(|(k, rev, _)| *k == t.key && *rev == t.rev);
+            if let Some(i) = cached {
+                next.push(self.icons.swap_remove(i));
+            } else if let Ok(copy) = unsafe { CopyIcon(t.picture) }
+                && let Some(bmp) = gfx.icon_bitmap(copy)
+            {
+                next.push((t.key, t.rev, bmp));
+            }
+        }
+        self.icons = next;
+    }
+
+    /// The tray icon under client x, if any.
+    pub fn icon_at(&self, x: i32) -> Option<(u32, u32)> {
+        self.hits
+            .iter()
+            .find(|(a, b, _)| x >= *a && x < *b)
+            .map(|h| h.2)
+    }
+
     /// Sizes, positions and draws the pill.
-    pub fn update(&mut self, gfx: &Gfx) {
+    pub fn update(&mut self, gfx: &Gfx, tray: &[crate::tray::Visible]) {
+        self.sync_icons(gfx, tray);
         let (Ok(bold), Ok(normal)) = (
             gfx.text_format(self.px(13.0), DWRITE_FONT_WEIGHT_SEMI_BOLD),
             gfx.text_format(self.px(13.0), DWRITE_FONT_WEIGHT_NORMAL),
@@ -78,7 +112,14 @@ impl Pill {
         let (pad, gap, r) = (self.px(14.0), self.px(8.0), self.px(16.0));
         let tw = gfx.text_width(&time, &bold).ceil();
         let dw = gfx.text_width(&date, &normal).ceil();
-        let body = pad * 2.0 + tw + gap + dw;
+        let (isz, igap) = (self.px(16.0), self.px(10.0));
+        let n = self.icons.len() as f32;
+        let tray_w = if n > 0.0 {
+            n * isz + n * igap + self.px(4.0)
+        } else {
+            0.0
+        };
+        let body = pad * 2.0 + tray_w + tw + gap + dw;
         let w = (body + r * 2.0) as i32;
         let h = self.height;
         let (mon, _) = monitor_rects(self.monitor);
@@ -110,6 +151,17 @@ impl Pill {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
         let (wf, hf, op) = (w as f32, h as f32, self.opacity);
+        let x_icons = r + pad;
+        self.hits = self
+            .icons
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _, _))| {
+                let x = x_icons + i as f32 * (isz + igap);
+                ((x - igap / 2.0) as i32, (x + isz + igap / 2.0) as i32, *k)
+            })
+            .collect();
+        let icons = &self.icons;
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
@@ -120,7 +172,19 @@ impl Pill {
                     dc.FillGeometry(&shape, &gfx.brush(color(0.071, 0.078, 0.102, op))?, None);
                     let t: Vec<u16> = time.encode_utf16().collect();
                     let d: Vec<u16> = date.encode_utf16().collect();
-                    let x0 = r + pad;
+                    let iy = ((hf - isz) / 2.0).round();
+                    for (i, (_, _, bmp)) in icons.iter().enumerate() {
+                        let x = x_icons + i as f32 * (isz + igap);
+                        dc.DrawBitmap(
+                            bmp,
+                            Some(&rect(x, iy, x + isz, iy + isz)),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                            None,
+                            None,
+                        );
+                    }
+                    let x0 = r + pad + tray_w;
                     dc.DrawText(
                         &t,
                         &bold,
@@ -154,6 +218,8 @@ impl Pill {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
         self.surface = None;
+        self.icons.clear();
+        self.hits.clear();
     }
 
     pub fn is_awake(&self) -> bool {

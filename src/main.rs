@@ -6,6 +6,7 @@ mod gamemode;
 mod layout;
 mod log;
 mod search;
+mod traydata;
 
 #[cfg(windows)]
 mod appbar;
@@ -27,6 +28,8 @@ mod pill;
 mod sensors;
 #[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
+mod tray;
 #[cfg(windows)]
 mod winkey;
 #[cfg(windows)]
@@ -63,7 +66,7 @@ mod app {
     use crate::layout::{self, Edge, Mode};
     use crate::pill::{self, Pill};
     use crate::sensors::{self, GpuSampler, ProcessScanner};
-    use crate::{monitors, taskbar, winutil::*};
+    use crate::{monitors, taskbar, tray, winutil::*};
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::time::{Duration, Instant};
@@ -89,6 +92,7 @@ mod app {
     const WM_APP_TASKBAR: u32 = WM_APP + 3;
     const WM_APP_LAUNCHER: u32 = WM_APP + 4;
     const WM_APP_INDEX: u32 = WM_APP + 5;
+    const WM_APP_TRAY: u32 = WM_APP + 6;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -97,6 +101,7 @@ mod app {
     const TIMER_RUNNING: usize = 2;
     const TIMER_REBUILD: usize = 3;
     const TIMER_MINUTE: usize = 4;
+    const TIMER_TRAY: usize = 5;
 
     const CMD_RELOAD: i32 = 1;
     const CMD_EDIT: i32 = 2;
@@ -123,6 +128,7 @@ mod app {
         running: Running,
         bars: Vec<Bar>,
         pill: Option<Pill>,
+        tray: Option<tray::TrayHost>,
         reserves: Vec<AppBar>,
         detector: Detector,
         scanner: ProcessScanner,
@@ -217,6 +223,13 @@ mod app {
         };
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
+        // Our own tray goes first, so even our appbar messages pass through it.
+        let tray_host = if cfg.pliegue.mostrar && cfg.pliegue.bandeja {
+            tray::TrayHost::start(main, WM_APP_TRAY)
+        } else {
+            None
+        };
+
         // Taskbar: recover from a previous crash, or hide it with a watchdog behind us.
         let mut taskbar_hidden = false;
         if cfg.barra.ocultar_barra_windows {
@@ -238,6 +251,7 @@ mod app {
             running: apps::running_windows(),
             bars: Vec::new(),
             pill: None,
+            tray: tray_host,
             reserves: Vec::new(),
             detector,
             scanner: ProcessScanner::default(),
@@ -522,6 +536,7 @@ mod app {
 
         /// Shows the pill unless its monitor sleeps or the wave there has risen.
         fn refresh_pill(&mut self) {
+            let icons = self.tray_icons();
             let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
             let risen = self.primary_bar().is_some_and(|b| b.is_risen());
             let Some(p) = &mut self.pill else { return };
@@ -531,7 +546,7 @@ mod app {
                     p.sleep();
                 }
             } else {
-                p.update(&self.gfx);
+                p.update(&self.gfx, &icons);
             }
         }
 
@@ -581,6 +596,7 @@ mod app {
             self.pinned = self.apps.len();
             self.sync_extras();
             self.cfg = cfg;
+            self.sync_tray();
             self.detector = Detector::new(self.cfg.modo_juego.clone());
             self.gpu = if self.cfg.modo_juego.umbral_gpu > 0 {
                 GpuSampler::new()
@@ -685,11 +701,29 @@ mod app {
             }
         }
 
+        fn tray_icons(&self) -> Vec<tray::Visible> {
+            if self.tray.is_some() && self.cfg.pliegue.bandeja {
+                tray::visible(&self.cfg.pliegue.bandeja_ocultar)
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn sync_tray(&mut self) {
+            let want = self.cfg.pliegue.mostrar && self.cfg.pliegue.bandeja;
+            if want && self.tray.is_none() {
+                self.tray = tray::TrayHost::start(main_hwnd(), WM_APP_TRAY);
+            } else if !want {
+                self.tray = None;
+            }
+        }
+
         fn minute(&mut self) {
+            let icons = self.tray_icons();
             if self.pill.as_ref().is_some_and(|p| p.is_awake())
                 && let Some(p) = &mut self.pill
             {
-                p.update(&self.gfx);
+                p.update(&self.gfx, &icons);
             }
             let ctx = self.ctx();
             for b in self.bars.iter().filter(|b| b.primary && b.is_risen()) {
@@ -1181,6 +1215,9 @@ mod app {
                             if a.taskbar_hidden && !a.taskbar_peek {
                                 taskbar::keep_hidden();
                             }
+                            if let Some(t) = &a.tray {
+                                t.keep_first();
+                            }
                         });
                     }
                     TIMER_RUNNING => unsafe {
@@ -1217,6 +1254,10 @@ mod app {
                             a.build();
                         });
                     },
+                    TIMER_TRAY => unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_TRAY);
+                        with_app(|a| a.refresh_pill());
+                    },
                     TIMER_MINUTE => unsafe {
                         SetTimer(Some(hwnd), TIMER_MINUTE, pill::ms_to_next_minute(), None);
                         with_app(|a| a.minute());
@@ -1225,6 +1266,11 @@ mod app {
                 }
                 LRESULT(0)
             }
+            WM_APP_TRAY => unsafe {
+                // Icons often change in bursts: redraw once they settle.
+                SetTimer(Some(hwnd), TIMER_TRAY, 150, None);
+                LRESULT(0)
+            },
             WM_APP_EVAL => {
                 with_app(|a| a.evaluate(false));
                 LRESULT(0)
@@ -1258,6 +1304,10 @@ mod app {
             },
             WM_ENDSESSION => {
                 APP.with(|a| a.try_borrow_mut().map(|mut g| g.take()).ok());
+                LRESULT(0)
+            }
+            m if m == tb_created && tb_created != 0 && tray::announced_recently() => {
+                // Our own request for tray icons, not Explorer restarting.
                 LRESULT(0)
             }
             m if m == tb_created && tb_created != 0 => unsafe {
@@ -1442,8 +1492,17 @@ mod app {
     unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-            WM_LBUTTONUP => {
-                with_app(|a| a.toggle_taskbar_peek());
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                let x = (lp.0 & 0xFFFF) as i16 as i32;
+                let icon = with_app(|a| a.pill.as_ref().and_then(|p| p.icon_at(x))).flatten();
+                match (icon, msg == WM_RBUTTONUP) {
+                    (Some(k), false) => tray::press(k, tray::Press::Open),
+                    (Some(k), true) => tray::press(k, tray::Press::Menu),
+                    (None, false) => {
+                        with_app(|a| a.toggle_taskbar_peek());
+                    }
+                    (None, true) => {}
+                }
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

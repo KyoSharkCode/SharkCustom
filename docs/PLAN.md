@@ -32,6 +32,7 @@ Una ventana sin bordes cuenta como juego si cubre el monitor, no tiene bordes y 
 
 1. **Prototipo 0.1 (hecho):** barra flotante y pliegue en el monitor principal, detector del modo juego, configuración, registro, inicio con Windows. Medir el consumo real.
 2. **0.2 (hecho):** diseño «Ola» (la barra sube a todo el borde con una ventana maximizada), colocación automática por monitor con ajustes por monitor, barras ocultas con pestaña, ocultar la barra de tareas de Windows con restauración automática. La bandeja del sistema propia pasa a 0.3; mientras, un clic en el pliegue enseña la de Windows.
-3. **0.3 (en pruebas: lanzador centrado con la tecla Windows; pendiente):** bandeja del sistema en el pliegue, animación de minimizar hacia nuestra barra, apps de la Tienda en la barra, colores desde el fondo, tema claro.
+3. **0.3 (hecho):** lanzador centrado con la tecla Windows, apps fijadas distintas en barra y lanzador.
+4. **0.4 (en pruebas):** bandeja propia en el pliegue (ventana `Shell_TrayWnd` oculta que anota los iconos y lo reenvía todo a Explorer) y barra de Windows «fantasma» (transparente y sin clics). Pendiente: animación de minimizar, apps de la Tienda en la barra, colores desde el fondo, tema claro, iconos del sistema (volumen, red).
 4. **0.4:** dashboard, cambio rápido de audio, estado «en directo» por WebSocket de OBS.
 5. **0.5:** centro de notificaciones, widgets, app de ajustes, iconos propios.

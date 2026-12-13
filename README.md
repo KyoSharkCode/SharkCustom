@@ -2,9 +2,9 @@
 
 Capa de personalización ligera para Windows 11: una barra flotante propia, un pliegue con la hora y la fecha y un modo juego que la duerme cuando juegas o haces directo. Escrita en Rust, nativa, sin navegador embebido.
 
-> **Estado:** versión 0.3 (en pruebas). Añade el lanzador con la tecla Windows.
+> **Estado:** versión 0.4 (en pruebas). Añade los iconos de la bandeja en el pliegue y oculta mejor la barra de Windows.
 
-## Qué hace (0.3)
+## Qué hace (0.4)
 
 - **Fijar apps:** la barra y el lanzador tienen cada uno su lista. Clic derecho en una app del lanzador → «Fijar en el lanzador» / «Fijar en la barra» (o «Quitar…»); clic derecho en una app de la barra → «Fijar en la barra» / «Quitar de la barra». Se guardan en `fijadas.txt` (barra) y `fijadas_lanzador.txt` (lanzador). Al principio las dos copian las apps fijadas en la barra de Windows.
 - **Lanzador:** la tecla Windows (sola) o un clic en el botón de SharkCustom abre una ventana centrada para buscar cualquier app instalada, también las de la Tienda. Busca mientras escribes, sin importar tildes ni mayúsculas, y también por iniciales («os» encuentra OBS Studio). Flechas para moverte, Intro para abrir, Esc para cerrar. Sin escribir, enseña tus apps fijadas y las últimas que abriste. Abajo: ajustes de SharkCustom, bloquear, suspender, reiniciar y apagar (estos dos piden un segundo clic). Las combinaciones (Win+E, Win+Shift+S…) siguen funcionando, y con un juego en pantalla completa la tecla Windows vuelve a ser la de siempre. Se puede desactivar en `[lanzador]`.
@@ -12,7 +12,8 @@ Capa de personalización ligera para Windows 11: una barra flotante propia, un p
 - **Barra «Ola»:** sale del borde de la pantalla con curvas hacia dentro. Lleva el botón de SharkCustom, tus apps fijadas con su icono y, tras una rayita, las apps abiertas que no tienes fijadas, con un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
 - **La ola sube:** cuando hay una ventana maximizada en ese monitor, la barra se estira a todo el borde, el pliegue se esconde y la hora pasa al pie de la barra. Al quitar la ventana, vuelve a su forma. La animación dura unos 0,2 s y no se usa en modo Ligero.
 - **Un monitor, una barra:** SharkCustom mira dónde está cada monitor y se coloca solo. El principal lleva la barra visible; los demás, una barra oculta con una pestaña en el borde libre (pasa el ratón por la pestaña y aparece); las tabletas gráficas no llevan barra. Todo se puede cambiar por monitor en `config.toml`.
-- **Pliegue** arriba a la derecha del monitor principal con la hora y la fecha. Solo se redibuja una vez por minuto. Un clic en el pliegue enseña un momento la barra de Windows (para llegar a la bandeja del sistema mientras no tengamos la nuestra).
+- **Pliegue** arriba a la derecha del monitor principal con los iconos de las apps en segundo plano (bandeja), la hora y la fecha. Clic en un icono: abre la app; clic derecho: su menú. Solo se redibuja cuando algo cambia o una vez por minuto. Un clic en la hora enseña un momento la barra de Windows. Los iconos del sistema (volumen, red) siguen en la barra de Windows por ahora.
+- **Barra de Windows invisible:** en vez de esconderla, la vuelve transparente y deja pasar los clics, así no se asoma aunque Windows la saque al dejar el ratón abajo.
 - **Barra de Windows oculta:** mientras SharkCustom está abierto. Al salir se restaura, y si SharkCustom se cierra de golpe, un pequeño vigilante la devuelve sola.
 - **Modo juego** automático:
   - **Dormido:** con un juego a pantalla completa (exclusiva o ventana sin bordes), la barra de ese monitor desaparece y libera la memoria de la GPU.

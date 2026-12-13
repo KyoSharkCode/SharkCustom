@@ -21,10 +21,11 @@ fn state_file() -> std::path::PathBuf {
     crate::config::data_dir().join("barra_windows.txt")
 }
 
+/// Explorer's taskbars (main and secondary), never SharkCustom's own tray window.
 fn taskbars() -> Vec<HWND> {
     let mut v = Vec::new();
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+        if let Some(h) = crate::tray::explorer_tray() {
             v.push(h);
         }
         let mut after: Option<HWND> = None;
@@ -104,12 +105,20 @@ pub fn hide() {
     }
 }
 
+fn is_own(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid == windows::Win32::System::Threading::GetCurrentProcessId()
+    }
+}
+
 /// True for the main or a secondary Windows taskbar window.
 pub fn is_taskbar(hwnd: HWND) -> bool {
     let mut class = [0u16; 32];
     let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
     let class = String::from_utf16_lossy(&class[..n]);
-    class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
+    (class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd") && !is_own(hwnd)
 }
 
 /// Makes it invisible again if Explorer reset it (for example after it restarts or a
