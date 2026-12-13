@@ -142,6 +142,9 @@ mod app {
         launcher: Option<Launcher>,
         /// The user's pinned list; `apps[..pinned]` are these, loaded.
         pins: Vec<Pin>,
+        /// The launcher's own pinned list and its loaded apps.
+        lpins: Vec<Pin>,
+        lapps: Vec<PinnedApp>,
     }
 
     impl Drop for App {
@@ -225,6 +228,7 @@ mod app {
         }
 
         let (pins, apps) = apps::load_pinned(&apps::load_pins(&cfg.barra.apps), &gfx);
+        let (lpins, lapps) = apps::load_pinned(&apps::load_launcher_pins(&pins), &gfx);
         crate::log!("{} apps fijadas", apps.len());
         let detector = Detector::new(cfg.modo_juego.clone());
         let mut app = App {
@@ -251,6 +255,8 @@ mod app {
             rebuilds_stopped: false,
             launcher: None,
             pins,
+            lpins,
+            lapps,
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -567,6 +573,9 @@ mod app {
             }
             self.sync_taskbar_flag();
             let (pins, loaded) = apps::load_pinned(&apps::load_pins(&cfg.barra.apps), &self.gfx);
+            let (lpins, lapps) = apps::load_pinned(&apps::load_launcher_pins(&pins), &self.gfx);
+            self.lpins = lpins;
+            self.lapps = lapps;
             self.pins = pins;
             self.apps = loaded;
             self.pinned = self.apps.len();
@@ -737,7 +746,7 @@ mod app {
                 b.set_apps(p, e, &ctx);
             }
             if let Some(l) = &mut self.launcher {
-                l.draw(&self.gfx, &self.apps[..self.pinned]);
+                l.draw(&self.gfx, &self.lapps);
             }
         }
 
@@ -769,11 +778,45 @@ mod app {
             self.set_pins(pins);
         }
 
-        /// Whether a launcher entry is already pinned (by id or by program).
-        fn is_pinned_app(&self, id: &str) -> bool {
-            self.pins
+        /// Position of `pin` in the bar's list: the same entry, or the same program.
+        fn bar_pin_index(&self, pin: &Pin) -> Option<usize> {
+            if let Some(i) = self.pins.iter().position(|p| p == pin) {
+                return Some(i);
+            }
+            let target = match pin {
+                Pin::App(id, _) => apps::app_target(id),
+                Pin::Path(p) => p.to_lowercase(),
+            };
+            if target.is_empty() {
+                return None;
+            }
+            self.apps[..self.pinned]
                 .iter()
-                .any(|p| matches!(p, Pin::App(x, _) if x == id))
+                .position(|a| a.target == target)
+        }
+
+        fn toggle_bar_pin(&mut self, pin: Pin) {
+            match self.bar_pin_index(&pin) {
+                Some(i) => self.unpin(i),
+                None => self.pin(pin),
+            }
+        }
+
+        fn toggle_launcher_pin(&mut self, pin: Pin) {
+            let mut pins = self.lpins.clone();
+            match pins.iter().position(|p| *p == pin) {
+                Some(i) => {
+                    pins.remove(i);
+                }
+                None => pins.push(pin),
+            }
+            apps::save_launcher_pins(&pins);
+            let (lpins, lapps) = apps::load_pinned(&pins, &self.gfx);
+            self.lpins = lpins;
+            self.lapps = lapps;
+            if let Some(l) = &mut self.launcher {
+                l.draw(&self.gfx, &self.lapps);
+            }
         }
 
         fn toggle_launcher(&mut self) {
@@ -783,7 +826,7 @@ mod app {
                 return;
             }
             l.refresh_index(main_hwnd(), WM_APP_INDEX);
-            l.show(&self.gfx, &self.apps[..self.pinned]);
+            l.show(&self.gfx, &self.lapps);
         }
 
         fn launcher_act(&mut self, act: Act) {
@@ -792,7 +835,7 @@ mod app {
             }
             match act {
                 Act::Pinned(i) => {
-                    if let Some(app) = self.apps.get(i) {
+                    if let Some(app) = self.lapps.get(i) {
                         apps::activate_or_launch(app, &self.running);
                     }
                 }
@@ -939,6 +982,42 @@ mod app {
             .0;
             let _ = DestroyMenu(menu);
             cmd == 1
+        }
+    }
+
+    /// Right-click menu in the launcher: 1 = bar, 2 = launcher, 0 = nothing.
+    fn launcher_pin_menu(owner: HWND, in_bar: bool, in_launcher: bool) -> usize {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+            let bar = if in_bar {
+                w!("Quitar de la barra")
+            } else {
+                w!("Fijar en la barra")
+            };
+            let launcher = if in_launcher {
+                w!("Quitar del lanzador")
+            } else {
+                w!("Fijar en el lanzador")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, 2, launcher);
+            let _ = AppendMenuW(menu, MF_STRING, 1, bar);
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(owner);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                None,
+                owner,
+                None,
+            )
+            .0;
+            let _ = DestroyMenu(menu);
+            cmd as usize
         }
     }
 
@@ -1163,7 +1242,7 @@ mod app {
             WM_APP_INDEX => {
                 with_app(|a| {
                     if let Some(l) = &mut a.launcher {
-                        l.draw(&a.gfx, &a.apps[..a.pinned]);
+                        l.draw(&a.gfx, &a.lapps);
                     }
                 });
                 LRESULT(0)
@@ -1295,7 +1374,7 @@ mod app {
             WM_CHAR => {
                 with_app(|a| {
                     if let Some(l) = &mut a.launcher {
-                        l.on_char(wp.0 as u32, &a.gfx, &a.apps[..a.pinned]);
+                        l.on_char(wp.0 as u32, &a.gfx, &a.lapps);
                     }
                 });
                 LRESULT(0)
@@ -1304,7 +1383,7 @@ mod app {
                 let act = with_app(|a| {
                     a.launcher
                         .as_mut()
-                        .and_then(|l| l.on_key(wp.0 as u16, &a.gfx, &a.apps[..a.pinned]))
+                        .and_then(|l| l.on_key(wp.0 as u16, &a.gfx, &a.lapps))
                 })
                 .flatten();
                 if let Some(act) = act {
@@ -1316,7 +1395,7 @@ mod app {
                 let (x, y) = lparam_point(lp.0);
                 with_app(|a| {
                     if let Some(l) = &mut a.launcher {
-                        l.mouse_move(x, y, &a.gfx, &a.apps[..a.pinned]);
+                        l.mouse_move(x, y, &a.gfx, &a.lapps);
                     }
                 });
                 LRESULT(0)
@@ -1324,35 +1403,22 @@ mod app {
             WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
                 let hit = with_app(|a| {
-                    let act = a.launcher.as_ref()?.act_at(x, y)?;
-                    let pinned = match &act {
-                        Act::Pinned(_) => true,
-                        Act::App(id, _) => a.is_pinned_app(id),
+                    let pin = match a.launcher.as_ref()?.act_at(x, y)? {
+                        Act::Pinned(i) => a.lpins.get(i)?.clone(),
+                        Act::App(id, name) => Pin::App(id, name),
                         _ => return None,
                     };
-                    Some((act, pinned))
+                    let in_bar = a.bar_pin_index(&pin).is_some();
+                    let in_launcher = a.lpins.contains(&pin);
+                    Some((pin, in_bar, in_launcher))
                 })
                 .flatten();
-                if let Some((act, pinned)) = hit
-                    && pin_menu(hwnd, pinned)
-                {
-                    with_app(|a| match act {
-                        Act::Pinned(i) => a.unpin(i),
-                        Act::App(id, name) => {
-                            if pinned {
-                                if let Some(i) = a
-                                    .pins
-                                    .iter()
-                                    .position(|p| matches!(p, Pin::App(x, _) if *x == id))
-                                {
-                                    a.unpin(i);
-                                }
-                            } else {
-                                a.pin(Pin::App(id, name));
-                            }
-                        }
-                        _ => {}
-                    });
+                if let Some((pin, in_bar, in_launcher)) = hit {
+                    match launcher_pin_menu(hwnd, in_bar, in_launcher) {
+                        1 => with_app(|a| a.toggle_bar_pin(pin)),
+                        2 => with_app(|a| a.toggle_launcher_pin(pin)),
+                        _ => None,
+                    };
                 }
                 LRESULT(0)
             }
@@ -1361,7 +1427,7 @@ mod app {
                 let act = with_app(|a| {
                     a.launcher
                         .as_mut()
-                        .and_then(|l| l.click(x, y, &a.gfx, &a.apps[..a.pinned]))
+                        .and_then(|l| l.click(x, y, &a.gfx, &a.lapps))
                 })
                 .flatten();
                 if let Some(act) = act {

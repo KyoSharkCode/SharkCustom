@@ -39,12 +39,14 @@ fn pins_path() -> PathBuf {
     crate::config::data_dir().join("fijadas.txt")
 }
 
-/// The pinned list. Until the user pins or unpins something from SharkCustom, it is
-/// `[barra] apps` from the config, or else the same apps pinned on the Windows taskbar.
-pub fn load_pins(configured: &[String]) -> Vec<Pin> {
-    if let Ok(text) = std::fs::read_to_string(pins_path()) {
-        return text
-            .lines()
+fn launcher_pins_path() -> PathBuf {
+    crate::config::data_dir().join("fijadas_lanzador.txt")
+}
+
+fn read_pins(path: &Path) -> Option<Vec<Pin>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(
+        text.lines()
             .filter_map(|l| {
                 let mut parts = l.split('\t');
                 match (parts.next(), parts.next(), parts.next()) {
@@ -55,7 +57,38 @@ pub fn load_pins(configured: &[String]) -> Vec<Pin> {
                     _ => None,
                 }
             })
-            .collect();
+            .collect(),
+    )
+}
+
+fn write_pins(path: &Path, pins: &[Pin]) {
+    let text: String = pins
+        .iter()
+        .map(|p| match p {
+            Pin::Path(path) => format!("ruta\t{path}\n"),
+            Pin::App(id, name) => format!("app\t{id}\t{name}\n"),
+        })
+        .collect();
+    if let Err(e) = std::fs::write(path, text) {
+        crate::log!("No pude guardar las apps fijadas: {e}");
+    }
+}
+
+/// The launcher's own pinned list (`fijadas_lanzador.txt`); until the user changes
+/// it, a copy of the bar's.
+pub fn load_launcher_pins(bar: &[Pin]) -> Vec<Pin> {
+    read_pins(&launcher_pins_path()).unwrap_or_else(|| bar.to_vec())
+}
+
+pub fn save_launcher_pins(pins: &[Pin]) {
+    write_pins(&launcher_pins_path(), pins);
+}
+
+/// The pinned list. Until the user pins or unpins something from SharkCustom, it is
+/// `[barra] apps` from the config, or else the same apps pinned on the Windows taskbar.
+pub fn load_pins(configured: &[String]) -> Vec<Pin> {
+    if let Some(pins) = read_pins(&pins_path()) {
+        return pins;
     }
     let paths: Vec<PathBuf> = if configured.is_empty() {
         taskbar_pins()
@@ -69,16 +102,7 @@ pub fn load_pins(configured: &[String]) -> Vec<Pin> {
 }
 
 pub fn save_pins(pins: &[Pin]) {
-    let text: String = pins
-        .iter()
-        .map(|p| match p {
-            Pin::Path(path) => format!("ruta\t{path}\n"),
-            Pin::App(id, name) => format!("app\t{id}\t{name}\n"),
-        })
-        .collect();
-    if let Err(e) = std::fs::write(pins_path(), text) {
-        crate::log!("No pude guardar las apps fijadas: {e}");
-    }
+    write_pins(&pins_path(), pins);
 }
 
 /// Executable behind a shell:AppsFolder entry (empty for Store apps).
