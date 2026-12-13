@@ -143,7 +143,7 @@ impl Bar {
 
     /// Width of the bar body (across the edge).
     pub fn body(&self) -> f32 {
-        self.px(60.0)
+        self.px(48.0)
     }
 
     fn radius(&self) -> f32 {
@@ -168,9 +168,9 @@ impl Bar {
 
     fn layout(&mut self, n_pinned: usize, n_extra: usize) {
         let (pad, item, gap, sep, dot) = (
-            self.px(8.0),
-            self.px(44.0),
             self.px(6.0),
+            self.px(36.0),
+            self.px(4.0),
             self.px(13.0),
             self.px(16.0),
         );
@@ -482,7 +482,7 @@ impl Bar {
         let accent_soft = gfx.brush(color(ar, ag, ab, 0.2 * alpha))?;
         let line = gfx.brush(color(1.0, 1.0, 1.0, 0.14 * alpha))?;
         let text = gfx.brush(color(0.914, 0.922, 0.945, alpha))?;
-        let item_r = self.px(12.0);
+        let item_r = self.px(10.0);
         let shift = |r: D2D_RECT_F| self.map(rect(r.left + dx, r.top, r.right + dx, r.bottom));
         for (i, (kind, cr)) in self.elems.iter().enumerate() {
             let r = shift(*cr);
@@ -514,7 +514,7 @@ impl Bar {
                         if self.hover == Some(i) {
                             dc.FillRoundedRectangle(&rrect(r, item_r), &hover);
                         }
-                        let icon = self.px(28.0);
+                        let icon = self.px(24.0);
                         let ir = rect(
                             cx - icon / 2.0,
                             cy - icon / 2.0,
@@ -590,7 +590,7 @@ impl Bar {
         // Clock at the foot of the risen bar on the main monitor.
         if self.primary && self.rise > 0.5 {
             let a = ((self.rise - 0.5) * 2.0).min(1.0) * alpha;
-            let (pad, item, h) = (self.px(8.0), self.px(44.0), self.px(40.0));
+            let (pad, item, h) = (self.px(6.0), self.px(36.0), self.px(40.0));
             let foot = bottom - pad - h;
             let r = self.map(rect(pad, foot, pad + item, foot + h));
             let t = unsafe { GetLocalTime() };
@@ -609,7 +609,7 @@ impl Bar {
                 f1.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 f2.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 let mid = (r.top + r.bottom) / 2.0;
-                let (l, rr) = (r.left - self.px(8.0), r.right + self.px(8.0));
+                let (l, rr) = (r.left - self.px(6.0), r.right + self.px(6.0));
                 dc.DrawText(
                     &time,
                     &f1,

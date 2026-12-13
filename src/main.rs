@@ -80,6 +80,10 @@ mod app {
 
     const WM_APP_EVAL: u32 = WM_APP + 1;
     const WM_APP_WINDOWS: u32 = WM_APP + 2;
+    const WM_APP_TASKBAR: u32 = WM_APP + 3;
+    /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
+    static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     const WM_MOUSELEAVE: u32 = 0x02A3;
     const TIMER_TICK: usize = 1;
     const TIMER_RUNNING: usize = 2;
@@ -245,6 +249,7 @@ mod app {
         app.pinned = app.apps.len();
         app.sync_extras();
         app.build();
+        app.sync_taskbar_flag();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         let hooks: Vec<HWINEVENTHOOK>;
@@ -462,6 +467,7 @@ mod app {
                     taskbar::restore();
                     self.taskbar_hidden = false;
                 }
+                self.sync_taskbar_flag();
                 crate::log!(
                     "Demasiadas recolocaciones seguidas: las detengo y devuelvo la barra de Windows. Usa «Recargar configuración» para volver a intentarlo"
                 );
@@ -539,6 +545,7 @@ mod app {
                 taskbar::restore();
                 self.taskbar_hidden = false;
             }
+            self.sync_taskbar_flag();
             self.apps = apps::load_pinned(&cfg.barra.apps, &self.gfx);
             self.pinned = self.apps.len();
             self.sync_extras();
@@ -658,11 +665,16 @@ mod app {
                 return;
             }
             self.taskbar_peek = !self.taskbar_peek;
+            self.sync_taskbar_flag();
             if self.taskbar_peek {
                 taskbar::show_temporarily();
             } else {
                 taskbar::keep_hidden();
             }
+        }
+
+        fn sync_taskbar_flag(&self) {
+            TASKBAR_HIDDEN.store(self.taskbar_hidden && !self.taskbar_peek, Ordering::Relaxed);
         }
 
         fn command(&mut self, cmd: i32) {
@@ -841,7 +853,7 @@ mod app {
     /// Cursor and caret events are ignored right here, and at most one check is queued.
     unsafe extern "system" fn on_window_change(
         _: HWINEVENTHOOK,
-        _: u32,
+        event: u32,
         hwnd: HWND,
         id_object: i32,
         id_child: i32,
@@ -849,6 +861,17 @@ mod app {
         _: u32,
     ) {
         if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.is_invalid() {
+            return;
+        }
+        // The auto-hidden Windows taskbar pops up when the mouse rests on the screen
+        // edge: hide it again right away (unless the user asked to peek at it).
+        if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_LOCATIONCHANGE)
+            && TASKBAR_HIDDEN.load(Ordering::Relaxed)
+            && taskbar::is_taskbar(hwnd)
+        {
+            unsafe {
+                let _ = PostMessageW(Some(main_hwnd()), WM_APP_TASKBAR, WPARAM(0), LPARAM(0));
+            }
             return;
         }
         post_window_change();
@@ -920,6 +943,12 @@ mod app {
             }
             WM_APP_EVAL => {
                 with_app(|a| a.evaluate(false));
+                LRESULT(0)
+            }
+            WM_APP_TASKBAR => {
+                if TASKBAR_HIDDEN.load(Ordering::Relaxed) {
+                    taskbar::keep_hidden();
+                }
                 LRESULT(0)
             }
             WM_APP_WINDOWS => {

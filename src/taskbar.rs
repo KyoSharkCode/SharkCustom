@@ -73,6 +73,14 @@ pub fn hide() {
     }
 }
 
+/// True for the main or a secondary Windows taskbar window.
+pub fn is_taskbar(hwnd: HWND) -> bool {
+    let mut class = [0u16; 32];
+    let n = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    let class = String::from_utf16_lossy(&class[..n]);
+    class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
+}
+
 /// Hides it again if Windows brought it back (for example after Explorer restarts).
 pub fn keep_hidden() {
     for h in taskbars() {
