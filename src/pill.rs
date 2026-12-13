@@ -27,9 +27,10 @@ pub struct Pill {
     icons: Vec<((u32, u32), u32, ID2D1Bitmap1)>,
     /// Horizontal span of each tray icon (or of the group button, key None), for clicks.
     hits: Vec<(i32, i32, Option<IconKey>)>,
-    /// Tray icons grouped behind one button that opens `panel`.
+    /// Tray icons grouped behind one button that opens the tray panel.
     grouped: bool,
-    pub panel: Option<TrayPanel>,
+    /// The tray panel is open (the button then points down).
+    pub chevron_open: bool,
     surface: Option<Surface>,
     scale: f32,
     opacity: f32,
@@ -67,7 +68,7 @@ impl Pill {
             icons: Vec::new(),
             hits: Vec::new(),
             grouped: cfg.pliegue.bandeja_agrupada,
-            panel: None,
+            chevron_open: false,
             surface: None,
             scale,
             opacity: cfg.opacity(),
@@ -105,44 +106,6 @@ impl Pill {
             .iter()
             .find(|(a, b, _)| x >= *a && x < *b)
             .map(|h| h.2)
-    }
-
-    pub fn panel_open(&self) -> bool {
-        self.panel.as_ref().is_some_and(|p| p.is_open())
-    }
-
-    /// Opens or closes the panel with the grouped tray icons.
-    pub fn toggle_panel(&mut self, gfx: &Gfx, panel_hwnd: impl FnOnce() -> Option<HWND>) {
-        if self.panel_open() {
-            if let Some(p) = &mut self.panel {
-                p.close();
-            }
-            return;
-        }
-        if self.panel.is_none() {
-            let Some(h) = panel_hwnd() else { return };
-            self.panel = Some(TrayPanel::new(h, self.scale));
-        }
-        let mut wr = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.hwnd, &mut wr);
-        }
-        let right = wr.right - self.px(16.0) as i32;
-        let top = wr.bottom + self.px(6.0) as i32;
-        let icons = &self.icons;
-        if let Some(p) = &mut self.panel {
-            p.open(gfx, icons, right, top);
-        }
-    }
-
-    /// Redraws the open panel (icons changed or the mouse moved).
-    pub fn redraw_panel(&mut self, gfx: &Gfx) {
-        let icons = &self.icons;
-        if let Some(p) = &mut self.panel
-            && p.is_open()
-        {
-            p.draw(gfx, icons);
-        }
     }
 
     /// Sizes, positions and draws the pill.
@@ -224,7 +187,7 @@ impl Pill {
                 .collect()
         };
         let icons: &[_] = if grouped { &[] } else { &self.icons };
-        let chevron_open = self.panel_open();
+        let chevron_open = self.chevron_open;
         let lw = self.px(1.6).max(1.0);
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
@@ -296,9 +259,6 @@ impl Pill {
         self.surface = None;
         self.icons.clear();
         self.hits.clear();
-        if let Some(p) = &mut self.panel {
-            p.close();
-        }
     }
 
     pub fn is_awake(&self) -> bool {
@@ -334,190 +294,5 @@ fn fold(gfx: &Gfx, w: f32, h: f32, r: f32, rb: f32) -> Result<ID2D1PathGeometry1
         s.EndFigure(D2D1_FIGURE_END_CLOSED);
         s.Close()?;
         Ok(geo)
-    }
-}
-
-const COLS: usize = 6;
-
-/// The small panel under the pill with the grouped tray icons.
-pub struct TrayPanel {
-    pub hwnd: HWND,
-    surface: Option<Surface>,
-    scale: f32,
-    /// Cell rectangles (client pixels) and their icon.
-    cells: Vec<(D2D_RECT_F, (u32, u32))>,
-    hover: Option<usize>,
-}
-
-impl TrayPanel {
-    fn new(hwnd: HWND, scale: f32) -> TrayPanel {
-        TrayPanel {
-            hwnd,
-            surface: None,
-            scale,
-            cells: Vec::new(),
-            hover: None,
-        }
-    }
-
-    fn px(&self, v: f32) -> f32 {
-        (v * self.scale).round()
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.surface.is_some()
-    }
-
-    fn size(&self, n: usize) -> (i32, i32) {
-        let cols = n.clamp(1, COLS);
-        let rows = n.div_ceil(COLS).max(1);
-        let (pad, cell) = (self.px(8.0), self.px(36.0));
-        (
-            (pad * 2.0 + cell * cols as f32) as i32,
-            (pad * 2.0 + cell * rows as f32) as i32,
-        )
-    }
-
-    fn open(&mut self, gfx: &Gfx, icons: &[((u32, u32), u32, ID2D1Bitmap1)], right: i32, top: i32) {
-        let (w, h) = self.size(icons.len());
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                right - w,
-                top,
-                w,
-                h,
-                SWP_NOACTIVATE,
-            );
-        }
-        match gfx.surface(self.hwnd, w as u32, h as u32) {
-            Ok(s) => self.surface = Some(s),
-            Err(e) => {
-                crate::log!("No pude crear el panel de la bandeja: {e}");
-                return;
-            }
-        }
-        self.hover = None;
-        self.draw(gfx, icons);
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            crate::launcher::take_focus(self.hwnd);
-        }
-    }
-
-    pub fn close(&mut self) {
-        if self.surface.take().is_some() {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
-        }
-        self.cells.clear();
-        self.hover = None;
-    }
-
-    fn draw(&mut self, gfx: &Gfx, icons: &[((u32, u32), u32, ID2D1Bitmap1)]) {
-        if icons.is_empty() {
-            self.close();
-            return;
-        }
-        let (w, h) = self.size(icons.len());
-        let mut wr = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.hwnd, &mut wr);
-        }
-        if wr.right - wr.left != w || wr.bottom - wr.top != h {
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    wr.right - w,
-                    wr.top,
-                    w,
-                    h,
-                    SWP_NOACTIVATE,
-                );
-            }
-            if let Some(s) = &mut self.surface {
-                let _ = s.resize(w as u32, h as u32);
-            }
-        }
-        let (pad, cell, isz) = (self.px(8.0), self.px(36.0), self.px(20.0));
-        self.cells = icons
-            .iter()
-            .enumerate()
-            .map(|(i, (k, _, _))| {
-                let (c, r) = ((i % COLS) as f32, (i / COLS) as f32);
-                let x = pad + c * cell;
-                let y = pad + r * cell;
-                (rect(x, y, x + cell, y + cell), *k)
-            })
-            .collect();
-        let (wf, hf) = (w as f32, h as f32);
-        let (cells, hover, radius, cr) = (&self.cells, self.hover, self.px(12.0), self.px(8.0));
-        let Some(s) = &self.surface else { return };
-        let res = gfx.draw(s, |dc| {
-            let paint = || -> Result<()> {
-                let panel = rect(0.5, 0.5, wf - 0.5, hf - 0.5);
-                unsafe {
-                    dc.FillRoundedRectangle(
-                        &rrect(panel, radius),
-                        &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-                    );
-                    dc.DrawRoundedRectangle(
-                        &rrect(panel, radius),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
-                        1.0,
-                        None,
-                    );
-                    if let Some(hv) = hover
-                        && let Some((r, _)) = cells.get(hv)
-                    {
-                        dc.FillRoundedRectangle(
-                            &rrect(*r, cr),
-                            &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
-                        );
-                    }
-                    for ((r, _), (_, _, bmp)) in cells.iter().zip(icons) {
-                        let x = ((r.left + r.right - isz) / 2.0).round();
-                        let y = ((r.top + r.bottom - isz) / 2.0).round();
-                        dc.DrawBitmap(
-                            bmp,
-                            Some(&rect(x, y, x + isz, y + isz)),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                            None,
-                            None,
-                        );
-                    }
-                }
-                Ok(())
-            };
-            if let Err(e) = paint() {
-                crate::log!("Error al pintar el panel de la bandeja: {e}");
-            }
-        });
-        if let Err(e) = res {
-            crate::log!("Error al dibujar el panel de la bandeja: {e}");
-        }
-    }
-
-    fn cell_at(&self, x: i32, y: i32) -> Option<usize> {
-        let (x, y) = (x as f32, y as f32);
-        self.cells
-            .iter()
-            .position(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
-    }
-
-    pub fn icon_at(&self, x: i32, y: i32) -> Option<(u32, u32)> {
-        self.cell_at(x, y).map(|i| self.cells[i].1)
-    }
-
-    /// Updates the hover highlight; true if it changed (needs a redraw).
-    pub fn hover(&mut self, x: i32, y: i32) -> bool {
-        let h = self.cell_at(x, y);
-        let changed = h != self.hover;
-        self.hover = h;
-        changed
     }
 }

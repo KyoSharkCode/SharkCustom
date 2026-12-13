@@ -1,6 +1,6 @@
 //! "Ola" bar: it grows out of a screen edge with inward curves where it meets the edge.
-//! When a window is maximized on its monitor the wave rises to cover the whole edge,
-//! and on the main monitor the clock moves to its foot. Bars on secondary monitors can
+//! When a window is maximized on its monitor the wave rises to cover the whole edge.
+//! On the main monitor the bar ends with the tray button and a stacked clock. Bars on secondary monitors can
 //! hide behind a small tab and come out on hover.
 //!
 //! Everything is laid out in "canonical" coordinates (x = distance from the edge,
@@ -23,6 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
+/// The tray panel is open (the bar's "^" button then points down).
+pub static TRAY_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub const TIMER_ANIM: usize = 7;
 pub const TIMER_COLLAPSE: usize = 8;
 const ANIM_MS: f32 = 220.0;
@@ -40,11 +43,17 @@ enum Kind {
     Sep,
     App(usize),
     Status,
+    /// "^" button that opens the tray panel (foot of the main bar).
+    Tray,
+    /// Stacked clock (foot of the main bar).
+    Clock,
 }
 
 pub enum Click {
     None,
     Menu(i32, i32),
+    /// The tray button: screen point beside it (left, bottom) for the panel.
+    Tray(i32, i32),
 }
 
 pub struct Bar {
@@ -59,6 +68,10 @@ pub struct Bar {
     accent: (f32, f32, f32),
     opacity: f32,
     show_status: bool,
+    /// Always covers its whole edge (no wave).
+    full: bool,
+    /// Tray button and clock at the foot (visible bar on the main monitor).
+    foot: bool,
     pub level: Level,
     elems: Vec<(Kind, D2D_RECT_F)>,
     content: f32,
@@ -93,6 +106,8 @@ impl Bar {
     ) -> Bar {
         let (mon, _) = monitor_rects(monitor);
         let hidden = mode == Mode::Hidden;
+        let full = cfg.barra.a_todo_el_alto && mode == Mode::Visible;
+        let r0 = if full { 1.0 } else { 0.0 };
         let mut b = Bar {
             hwnd,
             surface: None,
@@ -105,12 +120,14 @@ impl Bar {
             accent: cfg.accent_rgb(),
             opacity: cfg.opacity(),
             show_status: cfg.apariencia.mostrar_estado && primary,
+            full,
+            foot: primary && mode == Mode::Visible,
             level: Level::Normal,
             elems: Vec::new(),
             content: 0.0,
-            rise: 0.0,
-            rise_from: 0.0,
-            rise_target: 0.0,
+            rise: r0,
+            rise_from: r0,
+            rise_target: r0,
             expand: if hidden { 0.0 } else { 1.0 },
             expand_from: 0.0,
             expand_target: if hidden { 0.0 } else { 1.0 },
@@ -183,6 +200,11 @@ impl Bar {
         if self.show_status {
             kinds.push(Kind::Status);
         }
+        // Wave bar: the tray button and clock close the block. Full bar: they sit at
+        // the foot of the edge (added below).
+        if self.foot && !self.full {
+            kinds.extend([Kind::Sep, Kind::Tray, Kind::Clock]);
+        }
         let mut pos = pad;
         let mut raw = Vec::new();
         for (i, k) in kinds.iter().enumerate() {
@@ -192,17 +214,37 @@ impl Bar {
             let len = match k {
                 Kind::Sep => sep,
                 Kind::Status => dot,
+                Kind::Tray => self.px(28.0),
+                Kind::Clock => self.px(76.0),
                 _ => item,
             };
             raw.push((*k, pos, len));
             pos += len;
         }
         self.content = pos + pad;
-        let start = ((self.along() - self.content) / 2.0).round();
+        let start = if self.full {
+            0.0
+        } else {
+            ((self.along() - self.content) / 2.0).round()
+        };
         self.elems = raw
             .into_iter()
             .map(|(k, p, len)| (k, rect(pad, start + p, pad + item, start + p + len)))
             .collect();
+        if self.foot && self.full {
+            let (clock, tray) = (self.px(76.0), self.px(28.0));
+            let clock_top = self.along() - pad - clock;
+            let tray_top = clock_top - gap - tray;
+            let sep_top = tray_top - sep;
+            self.elems
+                .push((Kind::Sep, rect(pad, sep_top, pad + item, sep_top + sep)));
+            self.elems
+                .push((Kind::Tray, rect(pad, tray_top, pad + item, tray_top + tray)));
+            self.elems.push((
+                Kind::Clock,
+                rect(pad, clock_top, pad + item, clock_top + clock),
+            ));
+        }
     }
 
     /// Canonical rect -> window rect.
@@ -351,7 +393,7 @@ impl Bar {
 
     /// A window got maximized (or stopped being maximized) on this monitor.
     pub fn set_risen(&mut self, risen: bool, ctx: &Ctx) {
-        if self.mode != Mode::Visible {
+        if self.mode != Mode::Visible || self.full {
             return;
         }
         let t = if risen { 1.0 } else { 0.0 };
@@ -572,6 +614,25 @@ impl Bar {
                             dc.FillRoundedRectangle(&rrect(ind, t / 2.0), &accent);
                         }
                     }
+                    Kind::Tray => {
+                        let open = TRAY_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+                        if open {
+                            dc.FillRoundedRectangle(&rrect(r, self.px(8.0)), &accent_soft);
+                        } else if self.hover == Some(i) {
+                            dc.FillRoundedRectangle(&rrect(r, self.px(8.0)), &hover);
+                        }
+                        let (dx2, dy2) = (self.px(5.0), self.px(2.5));
+                        let dir = if open { -1.0 } else { 1.0 };
+                        let a = v(cx - dx2, cy + dy2 * dir);
+                        let b = v(cx, cy - dy2 * dir);
+                        let c2 = v(cx + dx2, cy + dy2 * dir);
+                        let lw = self.px(1.6).max(1.0);
+                        dc.DrawLine(a, b, &text, lw, None);
+                        dc.DrawLine(b, c2, &text, lw, None);
+                    }
+                    Kind::Clock => {
+                        self.paint_clock(gfx, dc, r, alpha)?;
+                    }
                     Kind::Status => {
                         let col = match self.level {
                             Level::Normal => color(ar, ag, ab, 0.9 * alpha),
@@ -591,8 +652,9 @@ impl Bar {
             }
         }
 
-        // Clock at the foot of the risen bar on the main monitor.
-        if self.primary && self.rise > 0.5 {
+        // Clock at the foot of the risen bar on the main monitor (wave bars only:
+        // full bars have their own stacked clock).
+        if self.primary && !self.foot && self.rise > 0.5 {
             let a = ((self.rise - 0.5) * 2.0).min(1.0) * alpha;
             let (pad, item, h) = (self.px(6.0), self.px(36.0), self.px(40.0));
             let foot = bottom - pad - h;
@@ -694,7 +756,7 @@ impl Bar {
         let (x, y) = (x as f32, y as f32);
         self.elems.iter().position(|(k, cr)| {
             let r = self.map(*cr);
-            matches!(k, Kind::Logo | Kind::App(_))
+            matches!(k, Kind::Logo | Kind::App(_) | Kind::Tray)
                 && x >= r.left
                 && x < r.right
                 && y >= r.top
@@ -772,8 +834,102 @@ impl Bar {
                 }
                 Click::None
             }
+            Some(Kind::Tray) => {
+                let Some((_, cr)) = self.elems.iter().find(|(k, _)| *k == Kind::Tray) else {
+                    return Click::None;
+                };
+                let r = self.map(*cr);
+                let mut wr = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(self.hwnd, &mut wr);
+                }
+                let gap = self.px(10.0) as i32;
+                let (left, bottom) = match self.edge {
+                    Edge::Left => (wr.left + self.body() as i32 + gap, wr.top + r.bottom as i32),
+                    Edge::Right => (
+                        wr.right - self.body() as i32 - gap,
+                        wr.top + r.bottom as i32,
+                    ),
+                    Edge::Bottom => (
+                        wr.left + r.left as i32,
+                        wr.bottom - self.body() as i32 - gap,
+                    ),
+                };
+                Click::Tray(left, bottom)
+            }
             _ => Click::None,
         }
+    }
+
+    /// Day, hours, minutes and date stacked in the bar's width.
+    fn paint_clock(
+        &self,
+        gfx: &Gfx,
+        dc: &ID2D1DeviceContext,
+        r: D2D_RECT_F,
+        alpha: f32,
+    ) -> Result<()> {
+        const DAYS: [&str; 7] = ["DOM", "LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB"];
+        const MONTHS: [&str; 12] = [
+            "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+        ];
+        let t = unsafe { GetLocalTime() };
+        let lines = [
+            (
+                DAYS[(t.wDayOfWeek as usize) % 7].to_string(),
+                self.px(9.0),
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                0.6,
+                self.px(13.0),
+            ),
+            (
+                format!("{:02}", t.wHour),
+                self.px(17.0),
+                DWRITE_FONT_WEIGHT_BOLD,
+                1.0,
+                self.px(20.0),
+            ),
+            (
+                format!("{:02}", t.wMinute),
+                self.px(17.0),
+                DWRITE_FONT_WEIGHT_NORMAL,
+                0.8,
+                self.px(20.0),
+            ),
+            (
+                format!(
+                    "{} {}",
+                    t.wDay,
+                    MONTHS[(t.wMonth as usize).saturating_sub(1) % 12]
+                ),
+                self.px(9.0),
+                DWRITE_FONT_WEIGHT_NORMAL,
+                0.6,
+                self.px(14.0),
+            ),
+        ];
+        let total: f32 = lines.iter().map(|l| l.4).sum();
+        let mut y = ((r.top + r.bottom - total) / 2.0).round();
+        let (l, rr) = (r.left - self.px(6.0), r.right + self.px(6.0));
+        for (txt, size, weight, op, h) in lines {
+            let f = gfx.text_format(size, weight)?;
+            let b = gfx.brush(color(0.914, 0.922, 0.945, op * alpha))?;
+            let w: Vec<u16> = txt.encode_utf16().collect();
+            unsafe {
+                f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                dc.DrawText(
+                    &w,
+                    &f,
+                    &rect(l, y, rr, y + h),
+                    &b,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+            y += h;
+        }
+        Ok(())
     }
 }
 

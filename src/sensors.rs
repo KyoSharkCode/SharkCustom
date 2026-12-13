@@ -50,7 +50,11 @@ pub fn foreground_fullscreen(own_pid: u32) -> Option<Fullscreen> {
             && r.bottom >= mon.bottom;
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let borderless = style & WS_CAPTION.0 != WS_CAPTION.0 && style & WS_THICKFRAME.0 == 0;
-        if !(exclusive || (covers && borderless)) {
+        // A maximized window can also cover the monitor where nothing reserves space,
+        // so a covering window counts only if it has no frame or is not maximized
+        // (some apps keep a resize frame in fullscreen, e.g. video players).
+        let fills = covers && (borderless || !IsZoomed(hwnd).as_bool());
+        if !(exclusive || fills) {
             return None;
         }
         let exe = process_path(pid).unwrap_or_default();

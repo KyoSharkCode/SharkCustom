@@ -31,6 +31,8 @@ mod taskbar;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod traypanel;
+#[cfg(windows)]
 mod winkey;
 #[cfg(windows)]
 mod winutil;
@@ -66,6 +68,7 @@ mod app {
     use crate::layout::{self, Edge, Mode};
     use crate::pill::{self, Pill};
     use crate::sensors::{self, GpuSampler, ProcessScanner};
+    use crate::traypanel::{Anchor, TrayPanel};
     use crate::{monitors, taskbar, tray, winutil::*};
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -129,6 +132,7 @@ mod app {
         bars: Vec<Bar>,
         pill: Option<Pill>,
         tray: Option<tray::TrayHost>,
+        panel: Option<TrayPanel>,
         reserves: Vec<AppBar>,
         detector: Detector,
         scanner: ProcessScanner,
@@ -226,7 +230,7 @@ mod app {
         MAIN_HWND.store(main.0 as isize, Ordering::Relaxed);
 
         // Our own tray goes first, so even our appbar messages pass through it.
-        let tray_host = if cfg.pliegue.mostrar && cfg.pliegue.bandeja {
+        let tray_host = if cfg.pliegue.bandeja {
             tray::TrayHost::start(main, WM_APP_TRAY)
         } else {
             None
@@ -254,6 +258,7 @@ mod app {
             bars: Vec::new(),
             pill: None,
             tray: tray_host,
+            panel: None,
             reserves: Vec::new(),
             detector,
             scanner: ProcessScanner::default(),
@@ -433,7 +438,13 @@ mod app {
                 }
                 self.bars.push(bar);
             }
+            // A visible main bar carries the clock and tray at its foot: no pill.
+            let full_main = self
+                .bars
+                .iter()
+                .any(|b| b.primary && b.mode == Mode::Visible);
             if self.cfg.pliegue.mostrar
+                && !full_main
                 && let Some(primary) = mons.iter().find(|m| m.info.primary)
                 && let Ok(h) = create_overlay(w!("SharkCustomPliegue"), w!("SharkCustom pliegue"))
             {
@@ -529,9 +540,6 @@ mod app {
             if let Some(p) = self.pill.take() {
                 unsafe {
                     let _ = DestroyWindow(p.hwnd);
-                    if let Some(panel) = &p.panel {
-                        let _ = DestroyWindow(panel.hwnd);
-                    }
                 }
             }
         }
@@ -552,27 +560,62 @@ mod app {
                     p.sleep();
                 }
             } else {
+                p.chevron_open = self.panel.as_ref().is_some_and(|t| t.is_open());
                 p.update(&self.gfx, &icons);
-                p.redraw_panel(&self.gfx);
             }
         }
 
-        fn toggle_tray_panel(&mut self) {
-            let gfx = &self.gfx;
-            let hide = self.status.as_ref().is_some_and(|s| s.obs)
-                && self.cfg.modo_juego.ocultar_en_captura_con_obs;
-            if let Some(p) = &mut self.pill {
-                p.toggle_panel(gfx, || {
-                    create_panel_window().inspect(|&h| {
-                        if hide {
-                            unsafe {
-                                let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
-                            }
-                        }
-                    })
-                });
-                p.update(gfx, &tray::visible(&self.cfg.pliegue.bandeja_ocultar));
+        /// The tray icons changed: redraw the pill and the open panel.
+        fn tray_changed(&mut self) {
+            self.refresh_pill();
+            let icons = self.tray_icons();
+            if let Some(t) = &mut self.panel {
+                t.refresh(&self.gfx, &icons);
             }
+            self.sync_tray_button();
+        }
+
+        /// Keeps the "^" buttons pointing the right way.
+        fn sync_tray_button(&mut self) {
+            let open = self.panel.as_ref().is_some_and(|t| t.is_open());
+            if bar::TRAY_OPEN.swap(open, Ordering::Relaxed) != open {
+                let ctx = self.ctx();
+                for b in self.bars.iter().filter(|b| b.primary) {
+                    b.draw(&ctx);
+                }
+                self.refresh_pill();
+            }
+        }
+
+        fn close_tray_panel(&mut self) {
+            if let Some(t) = &mut self.panel {
+                t.close();
+            }
+            self.sync_tray_button();
+        }
+
+        fn toggle_tray_panel(&mut self, anchor: Anchor, scale: f32) {
+            if self.panel.as_ref().is_some_and(|t| t.is_open()) {
+                self.close_tray_panel();
+                return;
+            }
+            if self.panel.is_none() {
+                let hide = self.status.as_ref().is_some_and(|s| s.obs)
+                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                self.panel = create_panel_window().map(|h| {
+                    if hide {
+                        unsafe {
+                            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                        }
+                    }
+                    TrayPanel::new(h)
+                });
+            }
+            let icons = self.tray_icons();
+            if let Some(t) = &mut self.panel {
+                t.open(&self.gfx, &icons, anchor, scale);
+            }
+            self.sync_tray_button();
         }
 
         fn update_maximized(&mut self) {
@@ -718,11 +761,7 @@ mod app {
                 .iter()
                 .map(|b| b.hwnd)
                 .chain(self.pill.iter().map(|p| p.hwnd))
-                .chain(
-                    self.pill
-                        .iter()
-                        .filter_map(|p| p.panel.as_ref().map(|t| t.hwnd)),
-                )
+                .chain(self.panel.iter().map(|t| t.hwnd))
                 .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
@@ -740,7 +779,7 @@ mod app {
         }
 
         fn sync_tray(&mut self) {
-            let want = self.cfg.pliegue.mostrar && self.cfg.pliegue.bandeja;
+            let want = self.cfg.pliegue.bandeja;
             if want && self.tray.is_none() {
                 self.tray = tray::TrayHost::start(main_hwnd(), WM_APP_TRAY);
             } else if !want {
@@ -756,7 +795,7 @@ mod app {
                 p.update(&self.gfx, &icons);
             }
             let ctx = self.ctx();
-            for b in self.bars.iter().filter(|b| b.primary && b.is_risen()) {
+            for b in self.bars.iter().filter(|b| b.primary && b.is_awake()) {
                 b.draw(&ctx);
             }
         }
@@ -1294,7 +1333,7 @@ mod app {
                     },
                     TIMER_TRAY => unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_TRAY);
-                        with_app(|a| a.refresh_pill());
+                        with_app(|a| a.tray_changed());
                     },
                     TIMER_MINUTE => unsafe {
                         SetTimer(Some(hwnd), TIMER_MINUTE, pill::ms_to_next_minute(), None);
@@ -1405,6 +1444,14 @@ mod app {
                     }
                 }
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
+                if let Some((Some(Click::Tray(left, bottom)), _)) = res {
+                    let scale =
+                        with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
+                            .flatten()
+                            .unwrap_or(1.0);
+                    with_app(|a| a.toggle_tray_panel(Anchor::Beside { left, bottom }, scale));
+                    return LRESULT(0);
+                }
                 if let Some((Some(Click::Menu(sx, sy)), tb)) = res {
                     // Left click on the SharkCustom button: launcher. Right click: menu.
                     if msg == WM_LBUTTONUP {
@@ -1537,7 +1584,21 @@ mod app {
                     (Some(Some(k)), false) => tray::press(k, tray::Press::Open),
                     (Some(Some(k)), true) => tray::press(k, tray::Press::Menu),
                     (Some(None), _) => {
-                        with_app(|a| a.toggle_tray_panel());
+                        let mut wr = RECT::default();
+                        unsafe {
+                            let _ = GetWindowRect(hwnd, &mut wr);
+                        }
+                        let scale = monitor_scale(unsafe {
+                            windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                                hwnd,
+                                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                            )
+                        });
+                        let anchor = Anchor::Below {
+                            right: wr.right - (16.0 * scale) as i32,
+                            top: wr.bottom + (6.0 * scale) as i32,
+                        };
+                        with_app(|a| a.toggle_tray_panel(anchor, scale));
                     }
                     (None, false) => {
                         with_app(|a| a.toggle_taskbar_peek());
@@ -1573,14 +1634,7 @@ mod app {
 
     unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let close = || {
-            with_app(|a| {
-                if let Some(p) = &mut a.pill
-                    && let Some(t) = &mut p.panel
-                {
-                    t.close();
-                }
-                a.refresh_pill();
-            });
+            with_app(|a| a.close_tray_panel());
         };
         match msg {
             WM_ACTIVATE => {
@@ -1596,26 +1650,15 @@ mod app {
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp.0);
                 with_app(|a| {
-                    let changed = a
-                        .pill
-                        .as_mut()
-                        .and_then(|p| p.panel.as_mut())
-                        .is_some_and(|t| t.hover(x, y));
-                    if changed && let Some(p) = &mut a.pill {
-                        p.redraw_panel(&a.gfx);
+                    if let Some(t) = &mut a.panel {
+                        t.hover(&a.gfx, x, y);
                     }
                 });
                 LRESULT(0)
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
-                let icon = with_app(|a| {
-                    a.pill
-                        .as_ref()
-                        .and_then(|p| p.panel.as_ref())
-                        .and_then(|t| t.icon_at(x, y))
-                })
-                .flatten();
+                let icon = with_app(|a| a.panel.as_ref().and_then(|t| t.icon_at(x, y))).flatten();
                 if let Some(k) = icon {
                     let how = if msg == WM_RBUTTONUP {
                         tray::Press::Menu
