@@ -167,6 +167,39 @@ impl Gfx {
     }
 
     /// Width in pixels of `text` laid out with `format`.
+    /// Glyph font for system icons (volume, network...): Segoe Fluent Icons on
+    /// Windows 11, Segoe MDL2 Assets on Windows 10. Centered both ways.
+    pub fn icon_format(&self, size: f32) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let f = self
+                .dwrite
+                .CreateTextFormat(
+                    w!("Segoe Fluent Icons"),
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("es-es"),
+                )
+                .or_else(|_| {
+                    self.dwrite.CreateTextFormat(
+                        w!("Segoe MDL2 Assets"),
+                        None,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        w!("es-es"),
+                    )
+                })?;
+            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            Ok(f)
+        }
+    }
+
     pub fn text_width(&self, text: &str, format: &IDWriteTextFormat) -> f32 {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {

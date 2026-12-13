@@ -13,6 +13,10 @@ mod appbar;
 #[cfg(windows)]
 mod apps;
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
+mod audiopanel;
+#[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
 mod bar;
@@ -22,6 +26,8 @@ mod gfx;
 mod launcher;
 #[cfg(windows)]
 mod monitors;
+#[cfg(windows)]
+mod net;
 #[cfg(windows)]
 mod pill;
 #[cfg(windows)]
@@ -60,6 +66,7 @@ fn main() {
 mod app {
     use crate::appbar::{self, AppBar};
     use crate::apps::{self, Pin, PinnedApp, Running};
+    use crate::audiopanel::{Act as AudioAct, AudioPanel};
     use crate::bar::{self, Bar, Click, Ctx};
     use crate::config::{self, Config};
     use crate::gamemode::{Detector, Inputs, Status};
@@ -97,6 +104,8 @@ mod app {
     const WM_APP_INDEX: u32 = WM_APP + 5;
     const WM_APP_TRAY: u32 = WM_APP + 6;
     const WM_APP_FULLSCREEN: u32 = WM_APP + 7;
+    const WM_APP_AUDIO: u32 = WM_APP + 8;
+    const WM_APP_NET: u32 = WM_APP + 9;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -106,6 +115,7 @@ mod app {
     const TIMER_REBUILD: usize = 3;
     const TIMER_MINUTE: usize = 4;
     const TIMER_TRAY: usize = 5;
+    const TIMER_NET: usize = 6;
 
     const CMD_RELOAD: i32 = 1;
     const CMD_EDIT: i32 = 2;
@@ -134,6 +144,9 @@ mod app {
         pill: Option<Pill>,
         tray: Option<tray::TrayHost>,
         panel: Option<TrayPanel>,
+        audio: Option<crate::audio::Audio>,
+        apanel: Option<AudioPanel>,
+        _net: Option<crate::net::Watch>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -207,6 +220,7 @@ mod app {
         register_class(w!("SharkCustomPliegue"), Some(pill_proc));
         register_class(w!("SharkCustomLanzador"), Some(launcher_proc));
         register_class(w!("SharkCustomBandeja"), Some(panel_proc));
+        register_class(w!("SharkCustomAudio"), Some(audio_panel_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -263,6 +277,9 @@ mod app {
             pill: None,
             tray: tray_host,
             panel: None,
+            audio: crate::audio::Audio::new(main, WM_APP_AUDIO),
+            apanel: None,
+            _net: crate::net::Watch::start(main, WM_APP_NET),
             fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
@@ -303,6 +320,8 @@ mod app {
             l.refresh_index(main, WM_APP_INDEX);
         }
         app.update_winkey();
+        app.sync_volume();
+        app.sync_network();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         let hooks: Vec<HWINEVENTHOOK>;
@@ -599,15 +618,114 @@ mod app {
             self.sync_tray_button();
         }
 
+        /// Shows the current volume on the bar and in the open panel.
+        fn sync_volume(&mut self) {
+            let (vol, muted) = self
+                .audio
+                .as_ref()
+                .map(|a| a.level())
+                .unwrap_or((None, false));
+            let v = vol.unwrap_or(101);
+            let old_v = bar::VOLUME.swap(v, Ordering::Relaxed);
+            let old_m = bar::MUTED.swap(muted, Ordering::Relaxed);
+            if old_v != v || old_m != muted {
+                let ctx = self.ctx();
+                self.bars.iter().for_each(|b| b.redraw_status(&ctx));
+            }
+            if let Some(p) = &mut self.apanel {
+                p.set_level(&self.gfx, vol, muted);
+            }
+        }
+
+        /// A device was added, removed or became the default.
+        fn audio_devices_changed(&mut self) {
+            if let Some(a) = &mut self.audio {
+                a.follow_default();
+            }
+            self.sync_volume();
+            self.refresh_audio_panel();
+        }
+
+        fn refresh_audio_panel(&mut self) {
+            if let (Some(p), Some(a)) = (&mut self.apanel, &self.audio)
+                && p.is_open()
+            {
+                p.refresh(&self.gfx, a.snapshot());
+            }
+        }
+
+        fn sync_network(&mut self) {
+            let n = match crate::net::link() {
+                crate::net::Link::Offline => 0,
+                crate::net::Link::Ethernet => 1,
+                crate::net::Link::Wifi => 2,
+            };
+            if bar::NETWORK.swap(n, Ordering::Relaxed) != n {
+                let ctx = self.ctx();
+                self.bars.iter().for_each(|b| b.redraw_status(&ctx));
+            }
+        }
+
+        fn close_audio_panel(&mut self) {
+            if let Some(p) = &mut self.apanel {
+                p.close();
+            }
+        }
+
+        fn toggle_audio_panel(&mut self, left: i32, bottom: i32, scale: f32) {
+            if self.apanel.as_ref().is_some_and(|p| p.is_open()) {
+                self.close_audio_panel();
+                return;
+            }
+            let Some(snap) = self.audio.as_ref().map(|a| a.snapshot()) else {
+                return;
+            };
+            self.close_tray_panel();
+            if self.apanel.is_none() {
+                let hide = self.status.as_ref().is_some_and(|s| s.obs)
+                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                self.apanel = create_panel_window(w!("SharkCustomAudio")).map(|h| {
+                    if hide {
+                        unsafe {
+                            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                        }
+                    }
+                    AudioPanel::new(h)
+                });
+            }
+            if let Some(p) = &mut self.apanel {
+                p.open(&self.gfx, snap, left, bottom, scale);
+            }
+        }
+
+        /// Closes the panels unless `fg` (the window in front) is one of them.
+        fn close_panels_except(&mut self, fg: HWND) {
+            if self
+                .panel
+                .as_ref()
+                .is_some_and(|t| t.is_open() && t.hwnd != fg)
+            {
+                self.close_tray_panel();
+            }
+            if self
+                .apanel
+                .as_ref()
+                .is_some_and(|p| p.is_open() && p.hwnd != fg && !p.dragging)
+            {
+                self.close_audio_panel();
+            }
+        }
+
         fn toggle_tray_panel(&mut self, anchor: Anchor, scale: f32) {
             if self.panel.as_ref().is_some_and(|t| t.is_open()) {
                 self.close_tray_panel();
                 return;
             }
+            self.close_audio_panel();
             if self.panel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
-                self.panel = create_panel_window().map(|h| {
+                self.panel = create_panel_window(w!("SharkCustomBandeja")).map(|h| {
                     if hide {
                         unsafe {
                             let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
@@ -768,6 +886,7 @@ mod app {
                 .map(|b| b.hwnd)
                 .chain(self.pill.iter().map(|p| p.hwnd))
                 .chain(self.panel.iter().map(|t| t.hwnd))
+                .chain(self.apanel.iter().map(|t| t.hwnd))
                 .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
@@ -1337,6 +1456,10 @@ mod app {
                             a.build();
                         });
                     },
+                    TIMER_NET => unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_NET);
+                        with_app(|a| a.sync_network());
+                    },
                     TIMER_TRAY => unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_TRAY);
                         with_app(|a| a.tray_changed());
@@ -1364,7 +1487,7 @@ mod app {
                     };
                     if changed {
                         if lp.0 != 0 {
-                            a.close_tray_panel();
+                            a.close_panels_except(HWND::default());
                         }
                         crate::log!(
                             "Windows avisa: {} una app a pantalla completa",
@@ -1378,6 +1501,21 @@ mod app {
                 });
                 LRESULT(0)
             }
+            WM_APP_AUDIO => {
+                with_app(|a| {
+                    if wp.0 == 1 {
+                        a.audio_devices_changed();
+                    } else {
+                        a.sync_volume();
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_APP_NET => unsafe {
+                // Interfaces change in bursts: look once they settle.
+                SetTimer(Some(hwnd), TIMER_NET, 500, None);
+                LRESULT(0)
+            },
             WM_APP_TRAY => unsafe {
                 // Icons often change in bursts: redraw once they settle.
                 SetTimer(Some(hwnd), TIMER_TRAY, 150, None);
@@ -1386,13 +1524,7 @@ mod app {
             WM_APP_EVAL => {
                 with_app(|a| {
                     // Another app came to the front: the tray panel is done.
-                    let fg = unsafe { GetForegroundWindow() };
-                    if a.panel
-                        .as_ref()
-                        .is_some_and(|t| t.is_open() && t.hwnd != fg)
-                    {
-                        a.close_tray_panel();
-                    }
+                    a.close_panels_except(unsafe { GetForegroundWindow() });
                     a.evaluate(false);
                 });
                 LRESULT(0)
@@ -1489,6 +1621,27 @@ mod app {
                     }
                 }
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
+                if let Some((Some(Click::Net), _)) = res {
+                    unsafe {
+                        ShellExecuteW(
+                            None,
+                            w!("open"),
+                            w!("ms-availablenetworks:"),
+                            None,
+                            None,
+                            SW_SHOWNORMAL,
+                        );
+                    }
+                    return LRESULT(0);
+                }
+                if let Some((Some(Click::Volume(left, bottom)), _)) = res {
+                    let scale =
+                        with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
+                            .flatten()
+                            .unwrap_or(1.0);
+                    with_app(|a| a.toggle_audio_panel(left, bottom, scale));
+                    return LRESULT(0);
+                }
                 if let Some((Some(Click::Tray(left, bottom)), _)) = res {
                     let scale =
                         with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
@@ -1508,6 +1661,25 @@ mod app {
                         }
                     }
                 }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let mut pt = POINT {
+                    x: (lp.0 & 0xFFFF) as i16 as i32,
+                    y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16;
+                with_app(|a| {
+                    let on = a
+                        .bar_index(hwnd)
+                        .is_some_and(|i| a.bars[i].volume_at(pt.x, pt.y));
+                    if let (true, Some(au)) = (on, &a.audio) {
+                        au.step(if delta > 0 { 2 } else { -2 });
+                    }
+                });
                 LRESULT(0)
             }
             WM_DPICHANGED => {
@@ -1656,12 +1828,12 @@ mod app {
         }
     }
 
-    fn create_panel_window() -> Option<HWND> {
+    fn create_panel_window(class: PCWSTR) -> Option<HWND> {
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
-                w!("SharkCustomBandeja"),
+                class,
                 w!("SharkCustom bandeja"),
                 WS_POPUP,
                 0,
@@ -1712,6 +1884,86 @@ mod app {
                     };
                     tray::press(k, how);
                     close();
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    unsafe extern "system" fn audio_panel_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    with_app(|a| a.close_audio_panel());
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                with_app(|a| a.close_audio_panel());
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    let Some(p) = &mut a.apanel else { return };
+                    if p.act_at(x, y) == Some(AudioAct::Slider) {
+                        p.dragging = true;
+                        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd) };
+                        if let Some(au) = &a.audio {
+                            au.set_volume(p.volume_at(x));
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    let Some(p) = &mut a.apanel else { return };
+                    if p.dragging {
+                        if let Some(au) = &a.audio {
+                            au.set_volume(p.volume_at(x));
+                        }
+                    } else {
+                        p.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let act = with_app(|a| {
+                    let p = a.apanel.as_mut()?;
+                    if p.dragging {
+                        p.dragging = false;
+                        unsafe {
+                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                        }
+                        return None;
+                    }
+                    p.act_at(x, y)
+                })
+                .flatten();
+                if let Some(act) = act {
+                    with_app(|a| {
+                        if let Some(au) = &a.audio {
+                            match &act {
+                                AudioAct::Mute => au.toggle_mute(),
+                                AudioAct::Output(id) | AudioAct::Input(id) => au.set_default(id),
+                                AudioAct::Mic => au.toggle_mic(),
+                                AudioAct::Slider => {}
+                            }
+                        }
+                        if matches!(act, AudioAct::Mic) {
+                            a.refresh_audio_panel();
+                        }
+                    });
                 }
                 LRESULT(0)
             }

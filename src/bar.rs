@@ -26,6 +26,12 @@ use windows_numerics::{Matrix3x2, Vector2};
 /// The tray panel is open (the bar's "^" button then points down).
 pub static TRAY_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Volume shown on the bar's speaker (0-100; above 100 = no output device).
+pub static VOLUME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(101);
+pub static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Network shown on the bar: 0 offline, 1 cable, 2 Wi-Fi.
+pub static NETWORK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub const TIMER_ANIM: usize = 7;
 pub const TIMER_COLLAPSE: usize = 8;
 const ANIM_MS: f32 = 220.0;
@@ -43,6 +49,10 @@ enum Kind {
     Sep,
     App(usize),
     Status,
+    /// Speaker: opens the audio panel; the wheel changes the volume.
+    Volume,
+    /// Network status: opens Windows' network panel.
+    Net,
     /// "^" button that opens the tray panel (foot of the main bar).
     Tray,
     /// Stacked clock (foot of the main bar).
@@ -54,6 +64,9 @@ pub enum Click {
     Menu(i32, i32),
     /// The tray button: screen point beside it (left, bottom) for the panel.
     Tray(i32, i32),
+    /// The speaker: same anchor for the audio panel.
+    Volume(i32, i32),
+    Net,
 }
 
 pub struct Bar {
@@ -203,7 +216,7 @@ impl Bar {
         // Wave bar: the tray button and clock close the block. Full bar: they sit at
         // the foot of the edge (added below).
         if self.foot && !self.full {
-            kinds.extend([Kind::Sep, Kind::Tray, Kind::Clock]);
+            kinds.extend([Kind::Sep, Kind::Volume, Kind::Net, Kind::Tray, Kind::Clock]);
         }
         let mut pos = pad;
         let mut raw = Vec::new();
@@ -214,7 +227,7 @@ impl Bar {
             let len = match k {
                 Kind::Sep => sep,
                 Kind::Status => dot,
-                Kind::Tray => self.px(28.0),
+                Kind::Tray | Kind::Volume | Kind::Net => self.px(28.0),
                 Kind::Clock => self.px(76.0),
                 _ => item,
             };
@@ -639,6 +652,47 @@ impl Bar {
                     Kind::Clock => {
                         self.paint_clock(gfx, dc, r, alpha)?;
                     }
+                    Kind::Volume | Kind::Net => {
+                        use std::sync::atomic::Ordering::Relaxed;
+                        if self.hover == Some(i) {
+                            dc.FillRoundedRectangle(&rrect(r, self.px(8.0)), &hover);
+                        }
+                        let (glyph, dim) = if *kind == Kind::Volume {
+                            let v = VOLUME.load(Relaxed);
+                            let vol = (v <= 100).then_some(v);
+                            (
+                                crate::audiopanel::volume_glyph(vol, MUTED.load(Relaxed)),
+                                vol.is_none(),
+                            )
+                        } else {
+                            match NETWORK.load(Relaxed) {
+                                1 => ("\u{E839}", false),
+                                2 => ("\u{E701}", false),
+                                _ => ("\u{EB55}", true),
+                            }
+                        };
+                        let f = gfx.icon_format(self.px(15.0))?;
+                        let b = gfx.brush(color(
+                            0.914,
+                            0.922,
+                            0.945,
+                            if dim { 0.45 } else { 0.9 } * alpha,
+                        ))?;
+                        let g: Vec<u16> = glyph.encode_utf16().collect();
+                        dc.DrawText(
+                            &g,
+                            &f,
+                            &rect(
+                                r.left - self.px(6.0),
+                                r.top,
+                                r.right + self.px(6.0),
+                                r.bottom,
+                            ),
+                            &b,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
                     Kind::Status => {
                         let col = match self.level {
                             Level::Normal => color(ar, ag, ab, 0.9 * alpha),
@@ -762,8 +816,10 @@ impl Bar {
         let (x, y) = (x as f32, y as f32);
         self.elems.iter().position(|(k, cr)| {
             let r = self.map(*cr);
-            matches!(k, Kind::Logo | Kind::App(_) | Kind::Tray)
-                && x >= r.left
+            matches!(
+                k,
+                Kind::Logo | Kind::App(_) | Kind::Tray | Kind::Volume | Kind::Net
+            ) && x >= r.left
                 && x < r.right
                 && y >= r.top
                 && y < r.bottom
@@ -817,6 +873,18 @@ impl Bar {
         }
     }
 
+    /// True if the point is on the speaker (for the mouse wheel).
+    pub fn volume_at(&self, x: i32, y: i32) -> bool {
+        matches!(self.hit(x, y).map(|i| self.elems[i].0), Some(Kind::Volume))
+    }
+
+    /// Redraws only if this bar shows the speaker and network (main bar).
+    pub fn redraw_status(&self, ctx: &Ctx) {
+        if self.foot {
+            self.draw(ctx);
+        }
+    }
+
     /// Index (in the app list) of the app under the point, if any.
     pub fn app_at(&self, x: i32, y: i32) -> Option<usize> {
         match self.hit(x, y).map(|i| self.elems[i].0) {
@@ -840,8 +908,9 @@ impl Bar {
                 }
                 Click::None
             }
-            Some(Kind::Tray) => {
-                let Some((_, cr)) = self.elems.iter().find(|(k, _)| *k == Kind::Tray) else {
+            Some(Kind::Net) => Click::Net,
+            Some(k @ (Kind::Tray | Kind::Volume)) => {
+                let Some((_, cr)) = self.elems.iter().find(|(e, _)| *e == k) else {
                     return Click::None;
                 };
                 let r = self.map(*cr);
@@ -861,7 +930,11 @@ impl Bar {
                         wr.bottom - self.body() as i32 - gap,
                     ),
                 };
-                Click::Tray(left, bottom)
+                if k == Kind::Volume {
+                    Click::Volume(left, bottom)
+                } else {
+                    Click::Tray(left, bottom)
+                }
             }
             _ => Click::None,
         }
