@@ -6,7 +6,7 @@ Capa de personalización ligera para Windows 11: una barra flotante propia, un p
 
 ## Qué hace (0.2)
 
-- **Barra «Ola»:** sale del borde de la pantalla con curvas hacia dentro. Lleva el botón de SharkCustom, tus apps fijadas con su icono y un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
+- **Barra «Ola»:** sale del borde de la pantalla con curvas hacia dentro. Lleva el botón de SharkCustom, tus apps fijadas con su icono y, tras una rayita, las apps abiertas que no tienes fijadas, con un indicador de las que están abiertas. Clic en una app: la abre, la trae al frente o la minimiza si ya está delante.
 - **La ola sube:** cuando hay una ventana maximizada en ese monitor, la barra se estira a todo el borde, el pliegue se esconde y la hora pasa al pie de la barra. Al quitar la ventana, vuelve a su forma. La animación dura unos 0,2 s y no se usa en modo Ligero.
 - **Un monitor, una barra:** SharkCustom mira dónde está cada monitor y se coloca solo. El principal lleva la barra visible; los demás, una barra oculta con una pestaña en el borde libre (pasa el ratón por la pestaña y aparece); las tabletas gráficas no llevan barra. Todo se puede cambiar por monitor en `config.toml`.
 - **Pliegue** arriba a la derecha del monitor principal con la hora y la fecha. Solo se redibuja una vez por minuto. Un clic en el pliegue enseña un momento la barra de Windows (para llegar a la bandeja del sistema mientras no tengamos la nuestra).

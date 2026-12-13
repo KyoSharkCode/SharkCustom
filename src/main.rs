@@ -122,6 +122,8 @@ mod app {
         taskbar_peek: bool,
         tick: u64,
         own_pid: u32,
+        /// `apps` holds the pinned apps first, then running programs that are not pinned.
+        pinned: usize,
         started: Instant,
         rebuilds: Vec<Instant>,
         rebuilds_stopped: bool,
@@ -226,6 +228,7 @@ mod app {
             taskbar_peek: false,
             tick: 0,
             own_pid: unsafe { GetCurrentProcessId() },
+            pinned: 0,
             started: Instant::now(),
             rebuilds: Vec::new(),
             rebuilds_stopped: false,
@@ -239,6 +242,8 @@ mod app {
             crate::log!("No pude leer el uso de la GPU: el umbral de GPU queda desactivado");
         }
         app.processes = app.scanner.scan();
+        app.pinned = app.apps.len();
+        app.sync_extras();
         app.build();
         APP.with(|a| *a.borrow_mut() = Some(app));
 
@@ -367,7 +372,7 @@ mod app {
                     mode,
                     edge,
                     m.info.primary,
-                    self.apps.len(),
+                    (self.pinned, self.apps.len() - self.pinned),
                 );
                 if mode == Mode::Visible && self.cfg.barra.reservar_espacio {
                     let e = match edge {
@@ -402,6 +407,43 @@ mod app {
                 self.apply(&s);
             }
             self.update_maximized();
+        }
+
+        /// Keeps the unpinned running programs after the pinned apps, in the order
+        /// they were opened. Returns true if that list changed.
+        fn sync_extras(&mut self) -> bool {
+            let own = std::env::current_exe()
+                .map(|p| p.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let pinned: std::collections::HashSet<String> = self.apps[..self.pinned]
+                .iter()
+                .map(|a| a.target.clone())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let old: Vec<PinnedApp> = self.apps.drain(self.pinned..).collect();
+            let before = old.len();
+            let mut extras: Vec<PinnedApp> = old
+                .into_iter()
+                .filter(|a| self.running.contains_key(&a.target))
+                .collect();
+            let removed = extras.len() != before;
+            let mut new: Vec<&String> = self
+                .running
+                .keys()
+                .filter(|p| {
+                    !pinned.contains(*p)
+                        && **p != own
+                        && !apps::is_host_process(p)
+                        && !extras.iter().any(|a| &a.target == *p)
+                })
+                .collect();
+            new.sort();
+            let added = !new.is_empty();
+            for p in new {
+                extras.push(apps::app_for_exe(p, &self.gfx));
+            }
+            self.apps.extend(extras);
+            added || removed
         }
 
         /// Safety net: if automatic rebuilds keep firing (more than 5 in 30 s), stop
@@ -498,6 +540,8 @@ mod app {
                 self.taskbar_hidden = false;
             }
             self.apps = apps::load_pinned(&cfg.barra.apps, &self.gfx);
+            self.pinned = self.apps.len();
+            self.sync_extras();
             self.cfg = cfg;
             self.detector = Detector::new(self.cfg.modo_juego.clone());
             self.gpu = if self.cfg.modo_juego.umbral_gpu > 0 {
@@ -840,7 +884,15 @@ mod app {
                                 a.running.contains_key(&p.target) != new.contains_key(&p.target)
                             });
                             a.running = new;
-                            if changed {
+                            if a.sync_extras() {
+                                let (p, e) = (a.pinned, a.apps.len() - a.pinned);
+                                let ctx = Ctx {
+                                    gfx: &a.gfx,
+                                    apps: &a.apps,
+                                    running: &a.running,
+                                };
+                                a.bars.iter_mut().for_each(|b| b.set_apps(p, e, &ctx));
+                            } else if changed {
                                 let ctx = a.ctx();
                                 a.bars.iter().for_each(|b| b.draw(&ctx));
                             }

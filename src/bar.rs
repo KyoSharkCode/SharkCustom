@@ -89,7 +89,7 @@ impl Bar {
         mode: Mode,
         edge: Edge,
         primary: bool,
-        n_apps: usize,
+        (n_pinned, n_extra): (usize, usize),
     ) -> Bar {
         let (mon, _) = monitor_rects(monitor);
         let hidden = mode == Mode::Hidden;
@@ -118,8 +118,18 @@ impl Bar {
             hover: None,
             tracking: false,
         };
-        b.layout(n_apps);
+        b.layout(n_pinned, n_extra);
         b
+    }
+
+    /// The list of apps changed (a program opened or closed): lay out again and redraw.
+    pub fn set_apps(&mut self, n_pinned: usize, n_extra: usize, ctx: &Ctx) {
+        self.hover = None;
+        self.layout(n_pinned, n_extra);
+        if self.surface.is_some() {
+            self.update_region();
+            self.draw(ctx);
+        }
     }
 
     /// DPI this bar was laid out for.
@@ -156,7 +166,7 @@ impl Bar {
         self.body() as i32
     }
 
-    fn layout(&mut self, n_apps: usize) {
+    fn layout(&mut self, n_pinned: usize, n_extra: usize) {
         let (pad, item, gap, sep, dot) = (
             self.px(8.0),
             self.px(44.0),
@@ -165,7 +175,11 @@ impl Bar {
             self.px(16.0),
         );
         let mut kinds = vec![Kind::Logo, Kind::Sep];
-        kinds.extend((0..n_apps).map(Kind::App));
+        kinds.extend((0..n_pinned).map(Kind::App));
+        if n_pinned > 0 && n_extra > 0 {
+            kinds.push(Kind::Sep);
+        }
+        kinds.extend((n_pinned..n_pinned + n_extra).map(Kind::App));
         if self.show_status {
             kinds.push(Kind::Status);
         }

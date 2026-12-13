@@ -58,6 +58,29 @@ pub fn load_pinned(configured: &[String], gfx: &crate::gfx::Gfx) -> Vec<PinnedAp
         .collect()
 }
 
+/// An entry for a running program that is not pinned (shown after the pinned ones).
+pub fn app_for_exe(path: &str, gfx: &crate::gfx::Gfx) -> PinnedApp {
+    let name = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    PinnedApp {
+        name,
+        launch: path.to_string(),
+        target: path.to_string(),
+        icon: file_icon(path).and_then(|h| gfx.icon_bitmap(h)),
+    }
+}
+
+/// Programs whose windows we don't list as their own app: hosts that run other apps
+/// (their icon and launch path would be wrong).
+pub fn is_host_process(path: &str) -> bool {
+    matches!(
+        file_name(path),
+        "applicationframehost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"
+    )
+}
+
 /// The shortcuts Windows keeps for the apps pinned to its own taskbar.
 fn taskbar_pins() -> Vec<PathBuf> {
     let Some(appdata) = std::env::var_os("APPDATA") else {
@@ -152,6 +175,13 @@ fn is_app_window(hwnd: HWND) -> bool {
             return false;
         }
         if GetWindowTextLengthW(hwnd) == 0 {
+            return false;
+        }
+        // The desktop itself ("Program Manager") is not an app window.
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(hwnd, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        if class == "Progman" || class == "WorkerW" {
             return false;
         }
         let mut cloaked = 0u32;
