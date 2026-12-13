@@ -199,6 +199,7 @@ mod app {
         register_class(w!("SharkCustomBarra"), Some(bar_proc));
         register_class(w!("SharkCustomPliegue"), Some(pill_proc));
         register_class(w!("SharkCustomLanzador"), Some(launcher_proc));
+        register_class(w!("SharkCustomBandeja"), Some(panel_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -528,6 +529,9 @@ mod app {
             if let Some(p) = self.pill.take() {
                 unsafe {
                     let _ = DestroyWindow(p.hwnd);
+                    if let Some(panel) = &p.panel {
+                        let _ = DestroyWindow(panel.hwnd);
+                    }
                 }
             }
         }
@@ -549,6 +553,25 @@ mod app {
                 }
             } else {
                 p.update(&self.gfx, &icons);
+                p.redraw_panel(&self.gfx);
+            }
+        }
+
+        fn toggle_tray_panel(&mut self) {
+            let gfx = &self.gfx;
+            let hide = self.status.as_ref().is_some_and(|s| s.obs)
+                && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+            if let Some(p) = &mut self.pill {
+                p.toggle_panel(gfx, || {
+                    create_panel_window().inspect(|&h| {
+                        if hide {
+                            unsafe {
+                                let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                            }
+                        }
+                    })
+                });
+                p.update(gfx, &tray::visible(&self.cfg.pliegue.bandeja_ocultar));
             }
         }
 
@@ -695,6 +718,11 @@ mod app {
                 .iter()
                 .map(|b| b.hwnd)
                 .chain(self.pill.iter().map(|p| p.hwnd))
+                .chain(
+                    self.pill
+                        .iter()
+                        .filter_map(|p| p.panel.as_ref().map(|t| t.hwnd)),
+                )
                 .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
@@ -1506,12 +1534,96 @@ mod app {
                 let x = (lp.0 & 0xFFFF) as i16 as i32;
                 let icon = with_app(|a| a.pill.as_ref().and_then(|p| p.icon_at(x))).flatten();
                 match (icon, msg == WM_RBUTTONUP) {
-                    (Some(k), false) => tray::press(k, tray::Press::Open),
-                    (Some(k), true) => tray::press(k, tray::Press::Menu),
+                    (Some(Some(k)), false) => tray::press(k, tray::Press::Open),
+                    (Some(Some(k)), true) => tray::press(k, tray::Press::Menu),
+                    (Some(None), _) => {
+                        with_app(|a| a.toggle_tray_panel());
+                    }
                     (None, false) => {
                         with_app(|a| a.toggle_taskbar_peek());
                     }
                     (None, true) => {}
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    fn create_panel_window() -> Option<HWND> {
+        unsafe {
+            let hinst = GetModuleHandleW(None).ok()?;
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
+                w!("SharkCustomBandeja"),
+                w!("SharkCustom bandeja"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .ok()
+        }
+    }
+
+    unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let close = || {
+            with_app(|a| {
+                if let Some(p) = &mut a.pill
+                    && let Some(t) = &mut p.panel
+                {
+                    t.close();
+                }
+                a.refresh_pill();
+            });
+        };
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    close();
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                close();
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    let changed = a
+                        .pill
+                        .as_mut()
+                        .and_then(|p| p.panel.as_mut())
+                        .is_some_and(|t| t.hover(x, y));
+                    if changed && let Some(p) = &mut a.pill {
+                        p.redraw_panel(&a.gfx);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let icon = with_app(|a| {
+                    a.pill
+                        .as_ref()
+                        .and_then(|p| p.panel.as_ref())
+                        .and_then(|t| t.icon_at(x, y))
+                })
+                .flatten();
+                if let Some(k) = icon {
+                    let how = if msg == WM_RBUTTONUP {
+                        tray::Press::Menu
+                    } else {
+                        tray::Press::Open
+                    };
+                    tray::press(k, how);
+                    close();
                 }
                 LRESULT(0)
             }

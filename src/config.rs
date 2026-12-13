@@ -74,6 +74,8 @@ pub struct PillConfig {
     pub mostrar: bool,
     /// Shows the notification-area icons of background apps in the pill.
     pub bandeja: bool,
+    /// Groups the tray icons behind one button that opens a small panel.
+    pub bandeja_agrupada: bool,
     /// Executable names whose tray icons are not shown (e.g. "OneDrive.exe").
     pub bandeja_ocultar: Vec<String>,
 }
@@ -124,6 +126,7 @@ impl Default for PillConfig {
         Self {
             mostrar: true,
             bandeja: true,
+            bandeja_agrupada: true,
             bandeja_ocultar: Vec::new(),
         }
     }
@@ -257,6 +260,7 @@ apps = []
 mostrar = true             # hora y fecha arriba a la derecha (clic: muestra u oculta la barra de Windows).
                            # Se esconde solo al maximizar una ventana y la hora baja al pie de la barra.
 bandeja = true             # iconos de las apps en segundo plano (clic: abrir; clic derecho: su menú).
+bandeja_agrupada = true    # true: un botón «^» abre un panel con los iconos; false: todos en el pliegue.
 bandeja_ocultar = []       # programas cuyo icono no quieres ver, p. ej. ["OneDrive.exe"]
 
 [lanzador]

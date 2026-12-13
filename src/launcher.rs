@@ -942,7 +942,7 @@ fn quad_path(gfx: &Gfx, a: Vector2, ctrl: Vector2, z: Vector2) -> Result<ID2D1Pa
 /// Brings `hwnd` to the front with keyboard focus. Windows only allows this to the
 /// process that received the last input; if that fails, borrow the foreground
 /// thread's input for a moment.
-unsafe fn take_focus(hwnd: HWND) {
+pub unsafe fn take_focus(hwnd: HWND) {
     unsafe {
         if SetForegroundWindow(hwnd).as_bool() {
             let _ = SetFocus(Some(hwnd));
