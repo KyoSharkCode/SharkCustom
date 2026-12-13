@@ -138,6 +138,7 @@ mod app {
         status: Option<Status>,
         taskbar_hidden: bool,
         taskbar_peek: bool,
+        peek_since: Instant,
         tick: u64,
         own_pid: u32,
         /// `apps` holds the pinned apps first, then running programs that are not pinned.
@@ -261,6 +262,7 @@ mod app {
             status: None,
             taskbar_hidden,
             taskbar_peek: false,
+            peek_since: Instant::now(),
             tick: 0,
             own_pid: unsafe { GetCurrentProcessId() },
             pinned: 0,
@@ -736,6 +738,7 @@ mod app {
                 return;
             }
             self.taskbar_peek = !self.taskbar_peek;
+            self.peek_since = Instant::now();
             self.sync_taskbar_flag();
             if self.taskbar_peek {
                 taskbar::show_temporarily();
@@ -1212,6 +1215,13 @@ mod app {
                     TIMER_TICK => {
                         with_app(|a| {
                             a.evaluate(true);
+                            // A peek ends by itself once the user is done with it.
+                            if a.taskbar_peek
+                                && a.peek_since.elapsed() > Duration::from_secs(4)
+                                && !taskbar::in_use()
+                            {
+                                a.toggle_taskbar_peek();
+                            }
                             if a.taskbar_hidden && !a.taskbar_peek {
                                 taskbar::keep_hidden();
                             }

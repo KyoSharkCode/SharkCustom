@@ -102,6 +102,9 @@ pub fn hide() {
     set_appbar_state(ABS_AUTOHIDE);
     for h in taskbars() {
         set_ghost(h, true);
+        if !is_ghost(h) {
+            log_failure_once();
+        }
     }
 }
 
@@ -127,7 +130,34 @@ pub fn keep_hidden() {
     for h in taskbars() {
         if !is_ghost(h) {
             set_ghost(h, true);
+            if !is_ghost(h) {
+                log_failure_once();
+            }
         }
+    }
+}
+
+fn log_failure_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        let err = unsafe { GetLastError() };
+        crate::log!("No pude volver invisible la barra de Windows ({err:?})");
+    }
+}
+
+/// True while the user is using a peeked taskbar: the mouse is over it or it has
+/// the keyboard focus.
+pub fn in_use() -> bool {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let fg = GetForegroundWindow();
+        taskbars().into_iter().any(|h| {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            h == fg || (pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+        })
     }
 }
 
