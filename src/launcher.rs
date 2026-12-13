@@ -322,7 +322,7 @@ impl Launcher {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
         self.surface = None;
-        if self.icons.len() > 80 {
+        if self.icons.len() > 40 {
             self.icons.clear();
         }
     }
@@ -422,7 +422,9 @@ impl Launcher {
     }
 
     fn icon_for(&mut self, gfx: &Gfx, id: &str) -> Option<ID2D1Bitmap1> {
-        let size = self.px(32.0) as i32;
+        // Ask the shell for a large image and let the GPU scale it down smoothly:
+        // small sizes from the shell are often blocky resamples of big icons.
+        let size = 128;
         self.icons
             .entry(id.to_string())
             .or_insert_with(|| app_icon(gfx, id, size))
