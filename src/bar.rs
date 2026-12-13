@@ -440,8 +440,12 @@ impl Bar {
             }
             if self.rise > 0.85 {
                 let a = ((self.rise - 0.85) / 0.15).min(1.0);
+                // Opaque when risen: a see-through bar would take the colour of
+                // whatever is behind it (wallpaper beside it, the window under the
+                // curves) and the curves would look like a dark gap.
                 let g = self.risen(gfx)?;
-                dc.FillGeometry(&g, &gfx.brush(base(self.opacity * a))?, None);
+                let o = lerp(self.opacity, 1.0, a);
+                dc.FillGeometry(&g, &gfx.brush(base(o * a))?, None);
             }
             if self.mode == Mode::Hidden && self.expand < 1.0 {
                 let k = 1.0 - self.expand;
