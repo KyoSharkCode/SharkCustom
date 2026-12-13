@@ -1,5 +1,10 @@
 //! Hides the Windows taskbar while SharkCustom runs and always gives it back:
 //! on a normal exit, and through a small watchdog process if SharkCustom crashes.
+//!
+//! `ShowWindow(SW_HIDE)` is not enough on Windows 11: Explorer shows the auto-hidden
+//! taskbar again when the mouse rests on the screen edge. Instead the taskbar is made
+//! fully transparent and click-through ("ghost"), so even when Explorer pops it up
+//! nothing is seen and clicks reach the windows below.
 
 use crate::winutil::wide;
 use windows::Win32::Foundation::*;
@@ -59,17 +64,43 @@ fn set_appbar_state(state: u32) {
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut abd) };
 }
 
+const GHOST: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+
+fn is_ghost(h: HWND) -> bool {
+    unsafe {
+        if GetWindowLongPtrW(h, GWL_EXSTYLE) & GHOST != GHOST {
+            return false;
+        }
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && flags.contains(LWA_ALPHA)
+            && alpha == 0
+    }
+}
+
+fn set_ghost(h: HWND, ghost: bool) {
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if ghost {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style | GHOST);
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        } else {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style & !GHOST);
+        }
+    }
+}
+
 /// Saves the user's taskbar setting, switches it to auto-hide (so its space is freed)
-/// and hides it.
+/// and makes it invisible.
 pub fn hide() {
     if !state_file().exists() {
         let _ = std::fs::write(state_file(), appbar_state().to_string());
     }
     set_appbar_state(ABS_AUTOHIDE);
     for h in taskbars() {
-        unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
+        set_ghost(h, true);
     }
 }
 
@@ -81,19 +112,19 @@ pub fn is_taskbar(hwnd: HWND) -> bool {
     class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
 }
 
-/// Hides it again if Windows brought it back (for example after Explorer restarts).
+/// Makes it invisible again if Explorer reset it (for example after it restarts or a
+/// new monitor gets a taskbar). Cheap: only reads the window style.
 pub fn keep_hidden() {
     for h in taskbars() {
-        unsafe {
-            if IsWindowVisible(h).as_bool() {
-                let _ = ShowWindow(h, SW_HIDE);
-            }
+        if !is_ghost(h) {
+            set_ghost(h, true);
         }
     }
 }
 
 pub fn show_temporarily() {
     for h in taskbars() {
+        set_ghost(h, false);
         unsafe {
             let _ = ShowWindow(h, SW_SHOWNA);
         }
@@ -110,6 +141,7 @@ pub fn restore() {
         let _ = std::fs::remove_file(state_file());
     }
     for h in taskbars() {
+        set_ghost(h, false);
         unsafe {
             let _ = ShowWindow(h, SW_SHOWNA);
         }

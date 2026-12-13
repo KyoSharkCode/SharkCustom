@@ -1147,8 +1147,8 @@ mod app {
         if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.is_invalid() {
             return;
         }
-        // The auto-hidden Windows taskbar pops up when the mouse rests on the screen
-        // edge: hide it again right away (unless the user asked to peek at it).
+        // Explorer may reset the taskbar's style when it shows it again: make it
+        // invisible again right away (unless the user asked to peek at it).
         if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_LOCATIONCHANGE)
             && TASKBAR_HIDDEN.load(Ordering::Relaxed)
             && taskbar::is_taskbar(hwnd)
