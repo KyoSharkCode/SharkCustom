@@ -409,7 +409,8 @@ impl NetPanel {
             None => ("…".to_string(), "…".to_string()),
         };
         let detail = match &info.ip {
-            Some(ip) => format!("IP local: {ip}"),
+            // Never on screen (streams): "Copiar IP" still copies it.
+            Some(_) => "IP local: oculta (puedes copiarla)".to_string(),
             None => "Sin IP local".to_string(),
         };
         let hover = self.hover.clone();
