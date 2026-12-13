@@ -1952,19 +1952,57 @@ mod app {
                 .flatten();
                 if let Some(act) = act {
                     with_app(|a| {
-                        if let Some(au) = &a.audio {
-                            match &act {
-                                AudioAct::Mute => au.toggle_mute(),
-                                AudioAct::Output(id) | AudioAct::Input(id) => au.set_default(id),
-                                AudioAct::Mic => au.toggle_mic(),
-                                AudioAct::Slider => {}
+                        let (Some(au), Some(p)) = (&a.audio, &mut a.apanel) else {
+                            return;
+                        };
+                        match &act {
+                            AudioAct::Mute => au.toggle_mute(),
+                            AudioAct::Output(id) | AudioAct::Input(id) => {
+                                au.set_default(id);
+                                p.collapse(&a.gfx);
                             }
+                            AudioAct::Mic => au.toggle_mic(),
+                            AudioAct::Expand(section) => p.expand(&a.gfx, *section),
+                            AudioAct::ShowHidden => p.toggle_show_hidden(&a.gfx),
+                            AudioAct::Slider => {}
                         }
                         if matches!(act, AudioAct::Mic) {
                             a.refresh_audio_panel();
                         }
                     });
                 }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                // Right click on a device: hide it from the list (or show it again).
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    let Some(p) = &mut a.apanel else { return };
+                    if let Some(AudioAct::Output(id) | AudioAct::Input(id)) = p.act_at(x, y) {
+                        p.toggle_hidden(&a.gfx, &id);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                // Over an open list it scrolls; anywhere else it changes the volume.
+                let down = ((wp.0 >> 16) & 0xFFFF) as i16 <= 0;
+                let mut pt = POINT {
+                    x: (lp.0 & 0xFFFF) as i16 as i32,
+                    y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                with_app(|a| {
+                    let scrolled = a
+                        .apanel
+                        .as_mut()
+                        .is_some_and(|p| !p.over_volume(pt.y) && p.scroll_list(&a.gfx, down));
+                    if !scrolled && let Some(au) = &a.audio {
+                        au.step(if down { -2 } else { 2 });
+                    }
+                });
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
