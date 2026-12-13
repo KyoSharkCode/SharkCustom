@@ -1363,6 +1363,9 @@ mod app {
                         a.fullscreen.remove(&m)
                     };
                     if changed {
+                        if lp.0 != 0 {
+                            a.close_tray_panel();
+                        }
                         crate::log!(
                             "Windows avisa: {} una app a pantalla completa",
                             if lp.0 != 0 { "hay" } else { "ya no hay" }
@@ -1381,7 +1384,17 @@ mod app {
                 LRESULT(0)
             },
             WM_APP_EVAL => {
-                with_app(|a| a.evaluate(false));
+                with_app(|a| {
+                    // Another app came to the front: the tray panel is done.
+                    let fg = unsafe { GetForegroundWindow() };
+                    if a.panel
+                        .as_ref()
+                        .is_some_and(|t| t.is_open() && t.hwnd != fg)
+                    {
+                        a.close_tray_panel();
+                    }
+                    a.evaluate(false);
+                });
                 LRESULT(0)
             }
             WM_APP_TASKBAR => {
