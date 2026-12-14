@@ -40,7 +40,8 @@ pub struct Pill {
 
 fn now_texts() -> (String, String) {
     let t = unsafe { GetLocalTime() };
-    let time = format!("{:02}:{:02}", t.wHour, t.wMinute);
+    let h12 = crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed);
+    let time = crate::config::clock_text(t.wHour, t.wMinute, h12);
     let date = format!(
         "{} {} {}",
         DAYS[(t.wDayOfWeek as usize) % 7],

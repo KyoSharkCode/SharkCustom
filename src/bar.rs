@@ -229,7 +229,13 @@ impl Bar {
                 Kind::Sep => sep,
                 Kind::Status => dot,
                 Kind::Tray | Kind::Volume | Kind::Net => self.px(28.0),
-                Kind::Clock => self.px(76.0),
+                Kind::Clock => {
+                    if crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed) {
+                        self.px(88.0)
+                    } else {
+                        self.px(76.0)
+                    }
+                }
                 _ => item,
             };
             raw.push((*k, pos, len));
@@ -722,9 +728,10 @@ impl Bar {
             let r = self.map(rect(pad, foot, pad + item, foot + h));
             let t = unsafe { GetLocalTime() };
             const DAYS: [&str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
-            let time: Vec<u16> = format!("{:02}:{:02}", t.wHour, t.wMinute)
-                .encode_utf16()
-                .collect();
+            // Narrow spot: the hour without "a. m."/"p. m." here.
+            let h12 = crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed);
+            let (hour, _) = crate::config::clock_hour(t.wHour, h12);
+            let time: Vec<u16> = format!("{hour}:{:02}", t.wMinute).encode_utf16().collect();
             let day: Vec<u16> = format!("{} {}", DAYS[(t.wDayOfWeek as usize) % 7], t.wDay)
                 .encode_utf16()
                 .collect();
@@ -975,7 +982,9 @@ impl Bar {
             "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
         ];
         let t = unsafe { GetLocalTime() };
-        let lines = [
+        let h12 = crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed);
+        let (hour, suffix) = crate::config::clock_hour(t.wHour, h12);
+        let lines = vec![
             (
                 DAYS[(t.wDayOfWeek as usize) % 7].to_string(),
                 self.px(9.0),
@@ -984,7 +993,7 @@ impl Bar {
                 self.px(13.0),
             ),
             (
-                format!("{:02}", t.wHour),
+                hour,
                 self.px(17.0),
                 DWRITE_FONT_WEIGHT_BOLD,
                 1.0,
@@ -996,6 +1005,13 @@ impl Bar {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 0.8,
                 self.px(20.0),
+            ),
+            (
+                suffix.unwrap_or_default().to_string(),
+                self.px(9.0),
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                0.7,
+                if suffix.is_some() { self.px(13.0) } else { 0.0 },
             ),
             (
                 format!(

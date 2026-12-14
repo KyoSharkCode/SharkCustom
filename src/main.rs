@@ -218,6 +218,7 @@ mod app {
         if let Some(e) = err {
             crate::log!("{e}");
         }
+        config::CLOCK_12H.store(cfg.apariencia.reloj_12_horas, Ordering::Relaxed);
         let gfx = match Gfx::new() {
             Ok(g) => g,
             Err(e) => {
@@ -881,6 +882,7 @@ mod app {
                 crate::log!("{e}");
                 message_box(e);
             }
+            config::CLOCK_12H.store(cfg.apariencia.reloj_12_horas, Ordering::Relaxed);
             if cfg.barra.ocultar_barra_windows && !self.taskbar_hidden {
                 taskbar::spawn_watchdog();
                 taskbar::hide();

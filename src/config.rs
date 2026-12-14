@@ -51,6 +51,8 @@ pub struct Appearance {
     pub opacidad: u32,
     /// Shows a small status dot at the end of the bar (useful while testing game mode).
     pub mostrar_estado: bool,
+    /// 12-hour clock (1:05 p. m.) instead of 24-hour (13:05).
+    pub reloj_12_horas: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -109,6 +111,7 @@ impl Default for Appearance {
             color_acento: "#7CC6FE".into(),
             opacidad: 72,
             mostrar_estado: true,
+            reloj_12_horas: true,
         }
     }
 }
@@ -197,6 +200,32 @@ impl Config {
     }
 }
 
+/// Clock format in use (set from `apariencia.reloj_12_horas` on load).
+pub static CLOCK_12H: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Hour text and, for the 12-hour clock, "a. m." / "p. m.".
+pub fn clock_hour(hour: u16, h12: bool) -> (String, Option<&'static str>) {
+    if !h12 {
+        return (format!("{hour:02}"), None);
+    }
+    let h = match hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    (
+        h.to_string(),
+        Some(if hour < 12 { "a. m." } else { "p. m." }),
+    )
+}
+
+/// "1:05 p. m." or "13:05".
+pub fn clock_text(hour: u16, minute: u16, h12: bool) -> String {
+    match clock_hour(hour, h12) {
+        (h, Some(suffix)) => format!("{h}:{minute:02} {suffix}"),
+        (h, None) => format!("{h}:{minute:02}"),
+    }
+}
+
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -251,6 +280,7 @@ pub const DEFAULT_FILE: &str = r##"# Configuración de SharkCustom (0.2)
 color_acento = "#7CC6FE"   # color en formato #RRGGBB
 opacidad = 72              # de 40 (muy transparente) a 100 (opaca)
 mostrar_estado = true      # punto al final de la barra: azul = normal, ámbar = ligero
+reloj_12_horas = true      # true: 1:05 p. m.; false: 13:05
 
 [barra]
 posicion = "izquierda"     # borde del monitor principal: "izquierda", "derecha" o "abajo"
@@ -344,5 +374,13 @@ mod tests {
     fn hex_parsing() {
         assert_eq!(parse_hex("#FF0000"), Some((1.0, 0.0, 0.0)));
         assert_eq!(parse_hex("nope"), None);
+    }
+
+    #[test]
+    fn twelve_hour_clock() {
+        assert_eq!(clock_text(0, 5, true), "12:05 a. m.");
+        assert_eq!(clock_text(12, 0, true), "12:00 p. m.");
+        assert_eq!(clock_text(23, 41, true), "11:41 p. m.");
+        assert_eq!(clock_text(9, 7, false), "09:07");
     }
 }
