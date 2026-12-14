@@ -39,6 +39,7 @@ const ANIM_MS: f32 = 220.0;
 /// Shared data every bar needs to draw.
 pub struct Ctx<'a> {
     pub gfx: &'a Gfx,
+    pub logo: &'a crate::logo::Logo,
     pub apps: &'a [PinnedApp],
     pub running: &'a Running,
 }
@@ -567,13 +568,21 @@ impl Bar {
                         dc.DrawLine(a, b, &line, 1.0, None);
                     }
                     Kind::Logo => {
-                        dc.FillRoundedRectangle(&rrect(r, item_r), &accent_soft);
                         if self.hover == Some(i) {
                             dc.FillRoundedRectangle(&rrect(r, item_r), &hover);
                         }
-                        if let Ok(fin) = fin(gfx, r) {
-                            dc.FillGeometry(&fin, &accent, None);
-                        }
+                        // The icon a bit smaller than the button, so the hover shows.
+                        let k = (r.right - r.left) * 0.09;
+                        let ir = rect(r.left + k, r.top + k, r.right - k, r.bottom - k);
+                        let _ = crate::logo::draw(
+                            dc,
+                            gfx,
+                            ir,
+                            ctx.logo.style,
+                            ctx.logo.image.as_ref(),
+                            (ar, ag, ab),
+                            alpha,
+                        );
                     }
                     Kind::App(idx) => {
                         let Some(app) = ctx.apps.get(*idx) else {
@@ -1064,34 +1073,5 @@ fn arc(to: Vector2, r: f32, dir: D2D1_SWEEP_DIRECTION) -> D2D1_ARC_SEGMENT {
         rotationAngle: 0.0,
         sweepDirection: dir,
         arcSize: D2D1_ARC_SIZE_SMALL,
-    }
-}
-
-/// The SharkCustom mark: a shark fin over a waterline, fitted in `r`.
-fn fin(gfx: &Gfx, r: D2D_RECT_F) -> Result<ID2D1PathGeometry1> {
-    let s = (r.right - r.left) / 44.0;
-    let p = |x: f32, y: f32| v(r.left + x * s, r.top + y * s);
-    unsafe {
-        let geo = gfx.factory.CreatePathGeometry()?;
-        let sink = geo.Open()?;
-        sink.BeginFigure(p(12.0, 30.0), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: p(17.0, 26.0),
-            point2: p(21.0, 18.0),
-            point3: p(24.0, 11.0),
-        });
-        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-            point1: p(27.0, 19.0),
-            point2: p(29.0, 25.0),
-            point3: p(33.0, 30.0),
-        });
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.BeginFigure(p(9.0, 31.5), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddLine(p(35.0, 31.5));
-        sink.AddLine(p(35.0, 33.5));
-        sink.AddLine(p(9.0, 33.5));
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close()?;
-        Ok(geo)
     }
 }

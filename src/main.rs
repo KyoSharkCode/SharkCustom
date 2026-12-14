@@ -30,6 +30,8 @@ mod island;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
+mod logo;
+#[cfg(windows)]
 mod media;
 #[cfg(windows)]
 mod monitors;
@@ -181,6 +183,7 @@ mod app {
         /// The dashboard being opened from the island was asked by the mouse (not a click).
         island_hover: bool,
         settings: Option<crate::settings::Settings>,
+        logo: crate::logo::Logo,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -328,6 +331,10 @@ mod app {
             media: Some(crate::media::Media::start(main, WM_APP_MEDIA)),
             island_hover: false,
             settings: None,
+            logo: crate::logo::Logo {
+                style: crate::logo::Style::Grid,
+                image: None,
+            },
             fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
@@ -442,6 +449,7 @@ mod app {
         fn ctx(&self) -> Ctx<'_> {
             Ctx {
                 gfx: &self.gfx,
+                logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
             }
@@ -588,7 +596,7 @@ mod app {
                         self.save_setting(&[k.table], k.key, &Value::List(list));
                     }
                 }
-                S::ChipAdd(..) | S::Restore => {}
+                S::ChipAdd(..) | S::Restore | S::PickLogo(..) => {}
                 S::Autostart => {
                     crate::autostart::set(!crate::autostart::is_enabled());
                     if let Some(s) = &mut self.settings {
@@ -616,6 +624,33 @@ mod app {
                 list.push(entry);
                 self.save_setting(&[k.table], k.key, &crate::config::Value::List(list));
             }
+        }
+
+        fn set_logo_image(
+            &mut self,
+            style_key: crate::settingsmodel::Key,
+            image_key: crate::settingsmodel::Key,
+            path: String,
+        ) {
+            use crate::config::Value;
+            if crate::logo::load_image(&self.gfx, &path).is_none() {
+                if let Some(s) = &mut self.settings {
+                    s.set_status(&self.gfx, "No pude abrir esa imagen", true);
+                }
+                return;
+            }
+            if let Err(e) = config::save_value(&[image_key.table], image_key.key, &Value::Str(path))
+            {
+                if let Some(s) = &mut self.settings {
+                    s.set_status(&self.gfx, &format!("No pude guardar: {e}"), true);
+                }
+                return;
+            }
+            self.save_setting(
+                &[style_key.table],
+                style_key.key,
+                &Value::Str("imagen".into()),
+            );
         }
 
         fn restore_settings(&mut self) {
@@ -698,6 +733,7 @@ mod app {
             let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
             let ctx = Ctx {
                 gfx: &self.gfx,
+                logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
             };
@@ -1287,6 +1323,7 @@ mod app {
             let max = apps::maximized_monitors();
             let ctx = Ctx {
                 gfx: &self.gfx,
+                logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
             };
@@ -1330,6 +1367,7 @@ mod app {
             self.pinned = self.apps.len();
             self.sync_extras();
             self.cfg = cfg;
+            self.logo = crate::logo::Logo::load(&self.gfx, &self.cfg);
             self.sync_tray();
             self.detector = Detector::new(self.cfg.modo_juego.clone());
             self.gpu = if self.cfg.modo_juego.umbral_gpu > 0 {
@@ -1398,6 +1436,7 @@ mod app {
         fn apply(&mut self, s: &Status) {
             let ctx = Ctx {
                 gfx: &self.gfx,
+                logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
             };
@@ -1518,6 +1557,7 @@ mod app {
             let (p, e) = (self.pinned, self.apps.len() - self.pinned);
             let ctx = Ctx {
                 gfx: &self.gfx,
+                logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
             };
@@ -1706,6 +1746,7 @@ mod app {
             let i = self.bar_index(hwnd)?;
             let ctx = Ctx {
                 gfx: &self.gfx,
+                logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
             };
@@ -1951,6 +1992,11 @@ mod app {
                             with_app(|a| a.add_chip(k, entry));
                         }
                     }
+                    Some(S::PickLogo(style_key, image_key)) => {
+                        if let Some(path) = crate::settings::pick_image(hwnd) {
+                            with_app(|a| a.set_logo_image(style_key, image_key, path));
+                        }
+                    }
                     Some(S::Restore) => {
                         let yes = unsafe {
                             MessageBoxW(
@@ -2146,6 +2192,7 @@ mod app {
                                 let (p, e) = (a.pinned, a.apps.len() - a.pinned);
                                 let ctx = Ctx {
                                     gfx: &a.gfx,
+                                    logo: &a.logo,
                                     apps: &a.apps,
                                     running: &a.running,
                                 };

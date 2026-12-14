@@ -33,7 +33,7 @@ Capa de personalización ligera para Windows 11: una barra flotante propia, un p
 2. Descomprime y ejecuta `SharkCustom.exe`. Si SmartScreen avisa: «Más información → Ejecutar de todas formas» (aún no tiene firma digital).
 3. Para cerrarlo: clic en el botón de arriba de la barra → «Salir de SharkCustom».
 
-**Ajustes:** en el menú del logo («Ajustes») o escribiendo «Ajustes» en el lanzador se abre una ventana con todas las opciones (general, apariencia, barra, monitores, bandeja e isla, modo juego). Cada cambio se guarda y se aplica al momento.
+**Ajustes:** en el menú del logo («Ajustes») o escribiendo «Ajustes» en el lanzador se abre una ventana con todas las opciones (general, apariencia, barra, monitores, bandeja e isla, modo juego). Cada cambio se guarda y se aplica al momento. En Apariencia se elige el icono del lanzador (cuadrícula, aleta con relieve, cristal, aleta en el agua o una imagen tuya).
 
 La configuración y el registro están en `%APPDATA%\KyoSumiVT\SharkCustom\` (`config.toml` y `registro.log`).
 

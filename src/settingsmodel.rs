@@ -89,6 +89,8 @@ pub enum Kind {
     },
     Chips(Key, Add),
     Color(Key),
+    /// Launcher icon: style key and picture key.
+    Logo(Key, Key),
     /// Start with Windows (registry, not config.toml).
     Autostart,
     /// Shown but not usable yet.
@@ -144,6 +146,14 @@ pub fn rows(section: Section) -> Vec<Row> {
             ),
         ],
         Section::Appearance => vec![
+            row(
+                "Icono del lanzador",
+                "El botón de arriba de la barra. Toma tu color de acento.",
+                Logo(
+                    k("apariencia", "icono_lanzador"),
+                    k("apariencia", "icono_imagen"),
+                ),
+            ),
             row(
                 "Color de acento",
                 "Botones activos, barras de uso y el punto de estado.",
@@ -300,6 +310,8 @@ pub fn read(cfg: &Config, key: Key) -> Option<Value> {
         ("apariencia", "opacidad") => Int(a.opacidad as i64),
         ("apariencia", "mostrar_estado") => Bool(a.mostrar_estado),
         ("apariencia", "reloj_12_horas") => Bool(a.reloj_12_horas),
+        ("apariencia", "icono_lanzador") => Str(a.icono_lanzador.clone()),
+        ("apariencia", "icono_imagen") => Str(a.icono_imagen.clone()),
         ("barra", "posicion") => Str(b.posicion.clone()),
         ("barra", "ocultar_barra_windows") => Bool(b.ocultar_barra_windows),
         ("barra", "reservar_espacio") => Bool(b.reservar_espacio),
@@ -389,6 +401,10 @@ mod tests {
                 let key = match r.kind {
                     Kind::Toggle(k) | Kind::Seg(k, _) | Kind::Chips(k, _) | Kind::Color(k) => k,
                     Kind::Slider { key, .. } => key,
+                    Kind::Logo(a, b) => {
+                        assert!(read(&cfg, b).is_some());
+                        a
+                    }
                     Kind::Autostart | Kind::Soon(_) => continue,
                 };
                 assert!(read(&cfg, key).is_some(), "{key:?}");

@@ -54,6 +54,10 @@ pub struct Appearance {
     pub mostrar_estado: bool,
     /// 12-hour clock (1:05 p. m.) instead of 24-hour (13:05).
     pub reloj_12_horas: bool,
+    /// Launcher button icon: "cuadricula", "relieve", "cristal", "agua" or "imagen".
+    pub icono_lanzador: String,
+    /// Picture for `icono_lanzador = "imagen"` (PNG path).
+    pub icono_imagen: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +130,8 @@ impl Default for Appearance {
             opacidad: 72,
             mostrar_estado: true,
             reloj_12_horas: true,
+            icono_lanzador: "cuadricula".into(),
+            icono_imagen: String::new(),
         }
     }
 }
@@ -295,6 +301,8 @@ color_acento = "#7CC6FE"   # color en formato #RRGGBB
 opacidad = 72              # de 40 (muy transparente) a 100 (opaca)
 mostrar_estado = true      # punto al final de la barra: azul = normal, ámbar = ligero
 reloj_12_horas = true      # true: 1:05 p. m.; false: 13:05
+icono_lanzador = "cuadricula"  # icono del botón de arriba: "cuadricula", "relieve", "cristal", "agua" o "imagen"
+icono_imagen = ""          # con "imagen": ruta a tu PNG, p. ej. 'C:\Users\tu\icono.png'
 
 [barra]
 posicion = "izquierda"     # borde del monitor principal: "izquierda", "derecha" o "abajo"

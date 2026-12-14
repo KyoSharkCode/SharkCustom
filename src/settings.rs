@@ -49,6 +49,8 @@ pub enum Act {
     ChipRemove(Key, usize),
     ChipAdd(Key, Add),
     Autostart,
+    /// Choose a picture for the launcher icon: (style key, picture key).
+    PickLogo(Key, Key),
     Monitor(usize),
     /// Field of the selected monitor ("modo" or "posicion") and its new value.
     MonSet(&'static str, &'static str),
@@ -81,6 +83,8 @@ pub struct Settings {
     mons: Vec<MonView>,
     /// Text at the bottom: (message, is an error).
     status: (String, bool),
+    /// The launcher icon's picture, for its preview: (path, picture).
+    logo_image: Option<(String, ID2D1Bitmap1)>,
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -103,6 +107,7 @@ impl Settings {
             cfg: Config::default(),
             mons: Vec::new(),
             status: ("Los cambios se aplican al momento".into(), false),
+            logo_image: None,
         }
     }
 
@@ -117,6 +122,10 @@ impl Settings {
     /// New configuration or monitors (after a change): redraw.
     pub fn update(&mut self, gfx: &Gfx, cfg: &Config, mons: Vec<MonView>) {
         self.cfg = cfg.clone();
+        let path = cfg.apariencia.icono_imagen.clone();
+        if self.logo_image.as_ref().map(|l| &l.0) != Some(&path) {
+            self.logo_image = crate::logo::load_image(gfx, &path).map(|b| (path, b));
+        }
         if self.monitor >= mons.len() {
             self.monitor = mons.iter().position(|m| m.primary).unwrap_or(0);
         }
@@ -221,6 +230,8 @@ impl Settings {
                     | Act::ChipAdd(..)
                     | Act::ChipRemove(..)
                     | Act::Monitor(_)
+                    | Act::PickLogo(..)
+                    | Act::Set(..)
             )
         });
         if hover != self.hover {
@@ -590,6 +601,45 @@ impl Settings {
                     hits.push((rect(x0, y, x1, y + h), act));
                     y += h + p(6.0);
                 }
+                Kind::Logo(style_key, image_key) => {
+                    let current = crate::logo::parse(&model::read_str(&self.cfg, *style_key));
+                    let n = crate::logo::STYLES.len() as f32;
+                    let (tw, gap) = (p(40.0), p(8.0));
+                    let cw = n * tw + (n - 1.0) * gap;
+                    let h = p(ROW_H + 8.0);
+                    row_frame(y, h, cw, r.label, r.hint);
+                    let cy = y + h / 2.0;
+                    let mut x = x1 - p(16.0) - cw;
+                    for (value, _, style) in crate::logo::STYLES {
+                        let tr = rect(x, cy - tw / 2.0, x + tw, cy + tw / 2.0);
+                        let act = if style == crate::logo::Style::Image {
+                            Act::PickLogo(*style_key, *image_key)
+                        } else {
+                            Act::Set(*style_key, Value::Str(value.to_string()))
+                        };
+                        if style == current {
+                            fill(tr, p(10.0), &accent_soft);
+                            unsafe {
+                                dc.DrawRoundedRectangle(&rrect(tr, p(10.0)), &accent, p(2.0), None)
+                            };
+                        } else if hovered(&act) {
+                            fill(tr, p(10.0), &hov);
+                        }
+                        let k = p(6.0);
+                        let _ = crate::logo::draw(
+                            dc,
+                            gfx,
+                            rect(tr.left + k, tr.top + k, tr.right - k, tr.bottom - k),
+                            style,
+                            self.logo_image.as_ref().map(|l| &l.1),
+                            (ar, ag, ab),
+                            1.0,
+                        );
+                        hits.push((tr, act));
+                        x += tw + gap;
+                    }
+                    y += h + p(6.0);
+                }
                 Kind::Seg(k, opts) => {
                     let current = model::read_str(&self.cfg, *k).to_lowercase();
                     let probe: f32 = opts
@@ -944,24 +994,54 @@ fn parse_rgb(hex: &str) -> (f32, f32, f32) {
 /// Asks for a program or shortcut. `Add::Path` keeps the full path (and does not
 /// follow shortcuts); `Add::FileName` keeps only the file name of the program.
 pub fn pick_file(owner: HWND, add: Add) -> Option<String> {
+    use windows::core::w;
+    let path = open_dialog(
+        owner,
+        w!("Elige un programa"),
+        w!("Programas y accesos directos"),
+        w!("*.exe;*.lnk"),
+        add == Add::Path,
+    )?;
+    Some(match add {
+        Add::Path => path,
+        Add::FileName => crate::winutil::file_name(&path).to_lowercase(),
+    })
+}
+
+/// Asks for a picture for the launcher icon.
+pub fn pick_image(owner: HWND) -> Option<String> {
+    use windows::core::w;
+    open_dialog(
+        owner,
+        w!("Elige una imagen para el icono"),
+        w!("Imágenes"),
+        w!("*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.webp"),
+        false,
+    )
+}
+
+fn open_dialog(
+    owner: HWND,
+    title: windows::core::PCWSTR,
+    filter_name: windows::core::PCWSTR,
+    filter: windows::core::PCWSTR,
+    keep_links: bool,
+) -> Option<String> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
         FOS_NODEREFERENCELINKS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
     };
-    use windows::core::w;
     unsafe {
         let dlg: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let filters = [COMDLG_FILTERSPEC {
-            pszName: w!("Programas y accesos directos"),
-            pszSpec: w!("*.exe;*.lnk"),
+            pszName: filter_name,
+            pszSpec: filter,
         }];
         let _ = dlg.SetFileTypes(&filters);
-        let _ = dlg.SetTitle(w!("Elige un programa"));
-        if add == Add::Path
-            && let Ok(o) = dlg.GetOptions()
-        {
+        let _ = dlg.SetTitle(title);
+        if keep_links && let Ok(o) = dlg.GetOptions() {
             let _ = dlg.SetOptions(o | FOS_NODEREFERENCELINKS);
         }
         dlg.Show(Some(owner)).ok()?;
@@ -969,10 +1049,6 @@ pub fn pick_file(owner: HWND, add: Add) -> Option<String> {
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as *const _));
-        let path = path?;
-        Some(match add {
-            Add::Path => path,
-            Add::FileName => crate::winutil::file_name(&path).to_lowercase(),
-        })
+        path
     }
 }
