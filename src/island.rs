@@ -188,6 +188,19 @@ impl Island {
         let start = self.anim_start?;
         let t = (start.elapsed().as_secs_f32() / ANIM.as_secs_f32()).min(1.0);
         self.cur = lerp(self.from, self.to, ease(t));
+        // The overshoot of the easing must never cross into a neighbouring monitor.
+        let (mon, _) = monitor_rects(self.monitor);
+        let (l, t0, r, b) = (
+            mon.left as f32,
+            mon.top as f32,
+            mon.right as f32,
+            mon.bottom as f32,
+        );
+        let (mut x, mut y, w, h) = self.cur;
+        let (w, h) = (w.min(r - l), h.min(b - t0));
+        x = x.clamp(l, r - w);
+        y = y.clamp(t0, b - h);
+        self.cur = (x, y, w, h);
         if t >= 1.0 {
             self.cur = self.to;
             self.anim_start = None;
