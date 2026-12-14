@@ -173,7 +173,10 @@ impl NetPanel {
         self.place();
         let (w, h) = self.size();
         match gfx.surface(self.hwnd, w as u32, h as u32) {
-            Ok(s) => self.surface = Some(s),
+            Ok(s) => {
+                gfx.pop_in(&s);
+                self.surface = Some(s);
+            }
             Err(e) => {
                 crate::log!("No pude crear el panel de red: {e}");
                 return;
@@ -186,11 +189,9 @@ impl NetPanel {
         }
     }
 
-    pub fn close(&mut self) {
-        if self.surface.take().is_some() {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
+    pub fn close(&mut self, gfx: &Gfx) {
+        if let Some(s) = self.surface.take() {
+            gfx.retire(self.hwnd, s);
         }
         self.hits.clear();
         self.hover = None;

@@ -24,12 +24,21 @@ pub struct Gfx {
     dcomp: IDCompositionDevice,
     pub dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
+    /// Panels fading out: hidden and freed once their animation ends.
+    retiring: std::cell::RefCell<Vec<(HWND, Surface, std::time::Instant)>>,
+    /// Window that gets `RETIRE_TIMER` to finish fading panels.
+    notify: std::cell::Cell<HWND>,
 }
+
+/// Timer id (on the `notify` window) that finishes fading panels.
+pub const RETIRE_TIMER: usize = 0x5C01;
+const POP_IN: f32 = 0.18;
+const POP_OUT: f32 = 0.12;
 
 pub struct Surface {
     swap: IDXGISwapChain1,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
     pub w: u32,
     pub h: u32,
 }
@@ -81,11 +90,127 @@ impl Gfx {
                 dcomp,
                 dwrite,
                 wic,
+                retiring: Default::default(),
+                notify: Default::default(),
             })
         }
     }
 
+    pub fn set_notify(&self, hwnd: HWND) {
+        self.notify.set(hwnd);
+    }
+
+    /// Opening animation for a panel: fades in while growing slightly from 96 %.
+    /// Runs on the compositor (no redraws). Call before the first draw.
+    pub fn pop_in(&self, s: &Surface) {
+        let _ = self.pop(s, true);
+    }
+
+    /// Closes a panel with a short fade; the window is hidden and the surface
+    /// freed when it ends (`flush_retired`).
+    pub fn retire(&self, hwnd: HWND, s: Surface) {
+        if self.pop(&s, false).is_err() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+            return;
+        }
+        self.retiring
+            .borrow_mut()
+            .push((hwnd, s, std::time::Instant::now()));
+        unsafe {
+            let n = self.notify.get();
+            if !n.is_invalid() {
+                windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                    Some(n),
+                    RETIRE_TIMER,
+                    (POP_OUT * 1000.0) as u32 + 20,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Hides the panels whose fade ended. Returns whether some are still fading.
+    pub fn flush_retired(&self) -> bool {
+        let done = (POP_OUT * 1000.0) as u128;
+        let mut list = self.retiring.borrow_mut();
+        list.retain(|(h, _, at)| {
+            if at.elapsed().as_millis() >= done {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        *h,
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
+                false
+            } else {
+                true
+            }
+        });
+        !list.is_empty()
+    }
+
+    /// A fading panel is opened again: drop its old surface right away.
+    fn unretire(&self, hwnd: HWND) {
+        let mut list = self.retiring.borrow_mut();
+        let before = list.len();
+        list.retain(|(h, ..)| *h != hwnd);
+        if list.len() != before {
+            unsafe {
+                let _ = self.dcomp.Commit();
+            }
+        }
+    }
+
+    fn pop(&self, s: &Surface, show: bool) -> Result<()> {
+        unsafe {
+            let d = &self.dcomp;
+            // value(t) = c + l·t + q·t² + k·t³ over `secs`, then `to`.
+            let curve = |from: f32, to: f32, secs: f32| -> Result<IDCompositionAnimation> {
+                let a = d.CreateAnimation()?;
+                let dv = to - from;
+                if show {
+                    // Ease-out cubic: 1 - (1 - u)³.
+                    a.AddCubic(
+                        0.0,
+                        from,
+                        3.0 * dv / secs,
+                        -3.0 * dv / (secs * secs),
+                        dv / (secs * secs * secs),
+                    )?;
+                } else {
+                    // Ease-in: u².
+                    a.AddCubic(0.0, from, 0.0, dv / (secs * secs), 0.0)?;
+                }
+                a.End(secs as f64, to)?;
+                Ok(a)
+            };
+            let secs = if show { POP_IN } else { POP_OUT };
+            let (o0, o1, s0, s1) = if show {
+                (0.0, 1.0, 0.96, 1.0)
+            } else {
+                (1.0, 0.0, 1.0, 0.97)
+            };
+            let fx = d.CreateEffectGroup()?;
+            fx.SetOpacity(&curve(o0, o1, secs)?)?;
+            let scale = d.CreateScaleTransform()?;
+            scale.SetCenterX2(s.w as f32 / 2.0)?;
+            scale.SetCenterY2(s.h as f32 / 2.0)?;
+            let k = curve(s0, s1, secs)?;
+            scale.SetScaleX(&k)?;
+            scale.SetScaleY(&k)?;
+            s.visual.SetEffect(&fx)?;
+            s.visual.SetTransform(&scale)?;
+            d.Commit()
+        }
+    }
+
     pub fn surface(&self, hwnd: HWND, w: u32, h: u32) -> Result<Surface> {
+        self.unretire(hwnd);
         unsafe {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: w.max(1),
@@ -112,7 +237,7 @@ impl Gfx {
             Ok(Surface {
                 swap,
                 _target: target,
-                _visual: visual,
+                visual,
                 w: w.max(1),
                 h: h.max(1),
             })

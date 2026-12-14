@@ -298,7 +298,10 @@ impl Launcher {
                 let _ = s.resize(w as u32, h as u32);
             }
             None => match gfx.surface(self.hwnd, w as u32, h as u32) {
-                Ok(s) => self.surface = Some(s),
+                Ok(s) => {
+                    gfx.pop_in(&s);
+                    self.surface = Some(s);
+                }
                 Err(e) => {
                     crate::log!("No pude crear la superficie del lanzador: {e}");
                     return;
@@ -314,15 +317,14 @@ impl Launcher {
     }
 
     /// Hides the launcher and frees its GPU surface.
-    pub fn hide(&mut self) {
+    pub fn hide(&mut self, gfx: &Gfx) {
         if !self.open {
             return;
         }
         self.open = false;
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        if let Some(s) = self.surface.take() {
+            gfx.retire(self.hwnd, s);
         }
-        self.surface = None;
         if self.icons.len() > 40 {
             self.icons.clear();
         }
@@ -373,7 +375,7 @@ impl Launcher {
         let n = self.n_list;
         match VIRTUAL_KEY(vk) {
             VK_ESCAPE => {
-                self.hide();
+                self.hide(gfx);
                 None
             }
             VK_RETURN => {

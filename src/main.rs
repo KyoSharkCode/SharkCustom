@@ -111,6 +111,7 @@ mod app {
     use windows::Win32::System::ProcessStatus::{
         EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
+    use windows::Win32::System::SystemInformation::GetTickCount64;
     use windows::Win32::System::Threading::{
         CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes,
     };
@@ -134,6 +135,7 @@ mod app {
     const WM_APP_WIFI: u32 = WM_APP + 10;
     const WM_APP_MEDIA: u32 = WM_APP + 11;
     const WM_APP_WALLPAPER: u32 = WM_APP + 12;
+    const WM_APP_MENU_DONE: u32 = WM_APP + 13;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -319,6 +321,7 @@ mod app {
         let (lpins, lapps) = apps::load_pinned(&apps::load_launcher_pins(&pins), &gfx);
         crate::log!("{} apps fijadas", apps.len());
         let detector = Detector::new(cfg.modo_juego.clone());
+        gfx.set_notify(main);
         let mut app = App {
             cfg,
             gfx,
@@ -409,6 +412,15 @@ mod app {
                     0,
                     0,
                     flags,
+                ),
+                SetWinEventHook(
+                    EVENT_SYSTEM_MENUPOPUPSTART,
+                    EVENT_SYSTEM_MENUPOPUPEND,
+                    None,
+                    Some(on_menu),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
                 ),
                 SetWinEventHook(
                     EVENT_SYSTEM_MINIMIZESTART,
@@ -915,7 +927,7 @@ mod app {
 
         fn close_tray_panel(&mut self) {
             if let Some(t) = &mut self.panel {
-                t.close();
+                t.close(&self.gfx);
             }
             self.sync_tray_button();
         }
@@ -986,7 +998,7 @@ mod app {
 
         fn close_audio_panel(&mut self) {
             if let Some(p) = &mut self.apanel {
-                p.close();
+                p.close(&self.gfx);
             }
         }
 
@@ -1025,6 +1037,7 @@ mod app {
                 .panel
                 .as_ref()
                 .is_some_and(|t| t.is_open() && t.hwnd != fg)
+                && !tray_menu_guard()
             {
                 self.close_tray_panel();
             }
@@ -1060,7 +1073,7 @@ mod app {
 
         fn close_calendar(&mut self) {
             if let Some(c) = &mut self.calendar {
-                c.close();
+                c.close(&self.gfx);
             }
         }
 
@@ -1287,7 +1300,7 @@ mod app {
 
         fn close_net_panel(&mut self) {
             if let Some(p) = &mut self.npanel {
-                p.close();
+                p.close(&self.gfx);
             }
             self.wifi = None;
             self.net_last = None;
@@ -1708,7 +1721,7 @@ mod app {
         fn toggle_launcher(&mut self) {
             let Some(l) = &mut self.launcher else { return };
             if l.is_open() {
-                l.hide();
+                l.hide(&self.gfx);
                 return;
             }
             l.refresh_index(main_hwnd(), WM_APP_INDEX);
@@ -1717,7 +1730,7 @@ mod app {
 
         fn launcher_act(&mut self, act: Act) {
             if let Some(l) = &mut self.launcher {
-                l.hide();
+                l.hide(&self.gfx);
             }
             match act {
                 Act::Pinned(i) => {
@@ -1931,21 +1944,14 @@ mod app {
     /// outside the app borrow (it has its own message loop).
     fn launcher_do(act: Act) {
         if act == Act::Settings {
-            let tb = with_app(|a| {
+            // The gear goes straight to the settings app (the full menu stays on
+            // right-click over the bar).
+            with_app(|a| {
                 if let Some(l) = &mut a.launcher {
-                    l.hide();
+                    l.hide(&a.gfx);
                 }
-                a.taskbar_hidden
-            })
-            .unwrap_or(false);
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
-            let cmd = show_menu(main_hwnd(), pt.x, pt.y, tb);
-            if cmd != 0 {
-                with_app(|a| a.command(cmd));
-            }
+                a.open_settings();
+            });
         } else {
             with_app(|a| a.launcher_act(act));
         }
@@ -2172,6 +2178,46 @@ mod app {
         }
     }
 
+    /// When a tray icon was right-clicked from our panel (tick count), and how many
+    /// popup menus are open right now (any process).
+    static TRAY_MENU_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static MENUS_OPEN: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+    /// The tray panel must stay open: an icon's menu is about to show or showing.
+    fn tray_menu_guard() -> bool {
+        let at = TRAY_MENU_AT.load(Ordering::Relaxed);
+        at != 0
+            && (MENUS_OPEN.load(Ordering::Relaxed) > 0
+                || unsafe { GetTickCount64() }.saturating_sub(at) < 1500)
+    }
+
+    /// Popup menus opening and closing. When the last one closes after a tray
+    /// right-click, the order is done and the tray panel can go.
+    unsafe extern "system" fn on_menu(
+        _: HWINEVENTHOOK,
+        event: u32,
+        _: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if event == EVENT_SYSTEM_MENUPOPUPSTART {
+            MENUS_OPEN.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let left = MENUS_OPEN.fetch_sub(1, Ordering::Relaxed) - 1;
+            if left <= 0 {
+                MENUS_OPEN.store(0, Ordering::Relaxed);
+                if TRAY_MENU_AT.swap(0, Ordering::Relaxed) != 0 {
+                    unsafe {
+                        let _ =
+                            PostMessageW(Some(main_hwnd()), WM_APP_MENU_DONE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        }
+    }
+
     unsafe extern "system" fn on_foreground(
         _: HWINEVENTHOOK,
         _: u32,
@@ -2229,6 +2275,14 @@ mod app {
         match msg {
             WM_TIMER => {
                 match wp.0 {
+                    crate::gfx::RETIRE_TIMER => {
+                        let more = with_app(|a| a.gfx.flush_retired()).unwrap_or(true);
+                        if !more {
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), crate::gfx::RETIRE_TIMER);
+                            }
+                        }
+                    }
                     TIMER_TICK => {
                         with_app(|a| {
                             a.evaluate(true);
@@ -2390,6 +2444,10 @@ mod app {
             WM_APP_WINDOWS => {
                 WINDOWS_PENDING.store(false, Ordering::Relaxed);
                 with_app(|a| a.update_maximized());
+                LRESULT(0)
+            }
+            WM_APP_MENU_DONE => {
+                with_app(|a| a.close_tray_panel());
                 LRESULT(0)
             }
             WM_APP_WALLPAPER => {
@@ -2580,7 +2638,7 @@ mod app {
                 if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
                     with_app(|a| {
                         if let Some(l) = &mut a.launcher {
-                            l.hide();
+                            l.hide(&a.gfx);
                         }
                     });
                 }
@@ -2589,7 +2647,7 @@ mod app {
             WM_CLOSE => {
                 with_app(|a| {
                     if let Some(l) = &mut a.launcher {
-                        l.hide();
+                        l.hide(&a.gfx);
                     }
                 });
                 LRESULT(0)
@@ -2726,7 +2784,7 @@ mod app {
         };
         match msg {
             WM_ACTIVATE => {
-                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE && !tray_menu_guard() {
                     close();
                 }
                 LRESULT(0)
@@ -2753,8 +2811,15 @@ mod app {
                     } else {
                         tray::Press::Open
                     };
-                    tray::press(k, how);
-                    close();
+                    if how == tray::Press::Menu {
+                        // The app shows its menu now: stay open until it is done
+                        // (see `on_menu`), so the menu isn't left floating alone.
+                        TRAY_MENU_AT.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+                        tray::press(k, how);
+                    } else {
+                        tray::press(k, how);
+                        close();
+                    }
                 }
                 LRESULT(0)
             }
