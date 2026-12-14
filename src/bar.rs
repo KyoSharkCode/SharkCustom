@@ -828,7 +828,7 @@ impl Bar {
             let r = self.map(*cr);
             matches!(
                 k,
-                Kind::Logo | Kind::App(_) | Kind::Tray | Kind::Volume | Kind::Net
+                Kind::Logo | Kind::App(_) | Kind::Tray | Kind::Volume | Kind::Net | Kind::Clock
             ) && x >= r.left
                 && x < r.right
                 && y >= r.top
