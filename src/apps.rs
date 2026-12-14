@@ -463,11 +463,13 @@ pub fn activate_or_launch(app: &PinnedApp, running: &Running) {
             .then(|| running.get(&app.target))
             .flatten()
         {
+            // Async: the window's own thread minimizes or restores it, so Windows can
+            // ask us (HSHELL_GETMINRECT) where to animate once we are free to answer.
             if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
             } else {
                 if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = ShowWindowAsync(hwnd, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(hwnd);
             }
