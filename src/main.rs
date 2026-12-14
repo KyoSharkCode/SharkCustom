@@ -148,6 +148,9 @@ mod app {
     const TIMER_NET: usize = 6;
     const TIMER_NETRATE: usize = 7;
     const TIMER_DASH: usize = 8;
+    const TIMER_RECORD: usize = 9;
+    /// Minutes between usage samples while recording.
+    const RECORD_EVERY_MS: u32 = 60_000;
 
     const CMD_RELOAD: i32 = 1;
     const CMD_EDIT: i32 = 2;
@@ -158,6 +161,9 @@ mod app {
     const CMD_TASKBAR: i32 = 7;
     const CMD_EXIT: i32 = 9;
     const CMD_SETTINGS: i32 = 10;
+    const CMD_RECORD: i32 = 11;
+    /// Usage recording is on (mirrored for the menu check mark).
+    static RECORDING: AtomicBool = AtomicBool::new(false);
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static SHELLHOOK_MSG: AtomicIsize = AtomicIsize::new(0);
@@ -211,6 +217,8 @@ mod app {
         /// `apps` holds the pinned apps first, then running programs that are not pinned.
         pinned: usize,
         started: Instant,
+        /// While recording usage: CPU seconds and time at the last sample.
+        rec_last: Option<(f64, Instant)>,
         rebuilds: Vec<Instant>,
         rebuilds_stopped: bool,
         launcher: Option<Launcher>,
@@ -363,6 +371,7 @@ mod app {
             own_pid: unsafe { GetCurrentProcessId() },
             pinned: 0,
             started: Instant::now(),
+            rec_last: None,
             rebuilds: Vec::new(),
             rebuilds_stopped: false,
             launcher: None,
@@ -1769,6 +1778,7 @@ mod app {
                 CMD_LOG => open_with_notepad(&dir.join("registro.log").to_string_lossy()),
                 CMD_FOLDER => shell_open(&dir.to_string_lossy()),
                 CMD_USAGE => message_box(&self.usage_report()),
+                CMD_RECORD => self.toggle_recording(),
                 CMD_AUTOSTART => crate::autostart::set(!crate::autostart::is_enabled()),
                 CMD_TASKBAR => self.toggle_taskbar_peek(),
                 CMD_EXIT => unsafe { PostQuitMessage(0) },
@@ -1776,28 +1786,89 @@ mod app {
             }
         }
 
-        fn usage_report(&self) -> String {
+        /// Starts or stops writing a usage sample every minute to `consumo.csv`.
+        fn toggle_recording(&mut self) {
+            let path = config::data_dir().join("consumo.csv");
+            if self.rec_last.take().is_some() {
+                RECORDING.store(false, Ordering::Relaxed);
+                unsafe {
+                    let _ = KillTimer(Some(main_hwnd()), TIMER_RECORD);
+                }
+                crate::log!("Grabación de consumo detenida");
+                message_box(&format!(
+                    "Grabación de consumo detenida.\n\nEl archivo está en:\n{}",
+                    path.to_string_lossy()
+                ));
+                return;
+            }
+            if !path.exists() {
+                let _ = std::fs::write(
+                    &path,
+                    "fecha;hora;cpu_%_de_un_nucleo;ram_mb;ram_privada_mb;modo_juego;paneles_abiertos;barras\n",
+                );
+            }
+            self.rec_last = Some((process_usage().0, Instant::now()));
+            RECORDING.store(true, Ordering::Relaxed);
             unsafe {
-                let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-                    cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-                    ..Default::default()
-                };
-                let _ = GetProcessMemoryInfo(
-                    GetCurrentProcess(),
-                    &mut pmc as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
-                    pmc.cb,
-                );
-                let (mut c, mut e, mut k, mut u) = (
-                    FILETIME::default(),
-                    FILETIME::default(),
-                    FILETIME::default(),
-                    FILETIME::default(),
-                );
-                let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
-                let ft = |f: FILETIME| {
-                    ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000_000.0
-                };
-                let cpu = ft(k) + ft(u);
+                SetTimer(Some(main_hwnd()), TIMER_RECORD, RECORD_EVERY_MS, None);
+            }
+            crate::log!("Grabación de consumo iniciada");
+        }
+
+        fn record_sample(&mut self) {
+            let Some((last_cpu, last_at)) = self.rec_last else {
+                return;
+            };
+            let (cpu, ws, private) = process_usage();
+            let secs = last_at.elapsed().as_secs_f64().max(1.0);
+            self.rec_last = Some((cpu, Instant::now()));
+            let level = self
+                .status
+                .as_ref()
+                .map(|s| format!("{:?}", s.level))
+                .unwrap_or_else(|| "-".into());
+            let panels = [
+                self.panel.as_ref().is_some_and(|p| p.is_open()),
+                self.apanel.as_ref().is_some_and(|p| p.is_open()),
+                self.npanel.as_ref().is_some_and(|p| p.is_open()),
+                self.calendar.as_ref().is_some_and(|p| p.is_open()),
+                self.dash.as_ref().is_some_and(|p| p.is_open()),
+                self.launcher.as_ref().is_some_and(|p| p.is_open()),
+            ]
+            .iter()
+            .filter(|o| **o)
+            .count();
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let (h, ampm) = config::clock_hour(t.wHour, true);
+            // Decimal comma, so Excel in Spanish reads the numbers.
+            let n = |v: f64, d: usize| format!("{v:.d$}").replace('.', ",");
+            let line = format!(
+                "{:04}-{:02}-{:02};{}:{:02} {};{};{};{};{};{};{}\n",
+                t.wYear,
+                t.wMonth,
+                t.wDay,
+                h,
+                t.wMinute,
+                ampm.unwrap_or(""),
+                n((cpu - last_cpu) / secs * 100.0, 2),
+                n(ws, 1),
+                n(private, 1),
+                level,
+                panels,
+                self.bars.len()
+            );
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .append(true)
+                .open(config::data_dir().join("consumo.csv"))
+            {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+
+        fn usage_report(&self) -> String {
+            {
+                let (cpu, ws, private) = process_usage();
                 let up = self.started.elapsed().as_secs_f64().max(1.0);
                 let level = self
                     .status
@@ -1806,8 +1877,8 @@ mod app {
                     .unwrap_or_else(|| "-".into());
                 format!(
                     "Consumo de SharkCustom\n\nRAM en uso: {:.1} MB\nRAM privada: {:.1} MB\nCPU usada: {:.2} s en {:.0} min (media {:.2} % de un núcleo)\nBarras: {}\nEstado del modo juego: {}",
-                    pmc.WorkingSetSize as f64 / 1_048_576.0,
-                    pmc.PrivateUsage as f64 / 1_048_576.0,
+                    ws,
+                    private,
                     cpu,
                     up / 60.0,
                     cpu / up * 100.0,
@@ -1831,6 +1902,36 @@ mod app {
                 running: &self.running,
             };
             Some(f(&mut self.bars[i], &ctx))
+        }
+    }
+
+    /// CPU seconds used so far, working set and private memory (MB) of this process.
+    fn process_usage() -> (f64, f64, f64) {
+        unsafe {
+            let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+                ..Default::default()
+            };
+            let _ = GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                &mut pmc as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
+                pmc.cb,
+            );
+            let (mut c, mut e, mut k, mut u) = (
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+                FILETIME::default(),
+            );
+            let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
+            let ft = |f: FILETIME| {
+                ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000_000.0
+            };
+            (
+                ft(k) + ft(u),
+                pmc.WorkingSetSize as f64 / 1_048_576.0,
+                pmc.PrivateUsage as f64 / 1_048_576.0,
+            )
         }
     }
 
@@ -2159,6 +2260,12 @@ mod app {
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             item(CMD_USAGE, w!("Ver consumo"), MF_STRING);
+            let rec = if RECORDING.load(Ordering::Relaxed) {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+            item(CMD_RECORD, w!("Grabar consumo (cada minuto)"), rec);
             item(CMD_LOG, w!("Ver registro"), MF_STRING);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             item(CMD_EXIT, w!("Salir de SharkCustom"), MF_STRING);
@@ -2282,6 +2389,9 @@ mod app {
                                 let _ = KillTimer(Some(hwnd), crate::gfx::RETIRE_TIMER);
                             }
                         }
+                    }
+                    TIMER_RECORD => {
+                        with_app(|a| a.record_sample());
                     }
                     TIMER_TICK => {
                         with_app(|a| {
