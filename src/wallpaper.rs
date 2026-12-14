@@ -130,6 +130,11 @@ unsafe fn thumbnail(path: &str) -> windows::core::Result<Vec<[u8; 3]>> {
         )?;
         let mut buf = vec![0u8; (tw * th * 4) as usize];
         conv.CopyPixels(std::ptr::null(), tw * 4, &mut buf)?;
-        Ok(buf.as_chunks::<4>().0.iter().map(|p| [p[2], p[1], p[0]]).collect())
+        Ok(buf
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [p[2], p[1], p[0]])
+            .collect())
     }
 }
