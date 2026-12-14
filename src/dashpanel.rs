@@ -19,6 +19,11 @@ const PAD: f32 = 22.0;
 const COL2: f32 = 196.0;
 const COL3: f32 = 352.0;
 
+/// Timer on the panel window that checks, while it was opened by hovering the
+/// island, whether the cursor has left it.
+pub const HOVER_TIMER: usize = 1;
+const HOVER_CHECK_MS: u32 = 150;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Previous,
@@ -139,7 +144,7 @@ impl DashPanel {
         unsafe {
             if hover_mode {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                self.track_leave();
+                SetTimer(Some(self.hwnd), HOVER_TIMER, HOVER_CHECK_MS, None);
             } else {
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
                 crate::launcher::take_focus(self.hwnd);
@@ -147,23 +152,25 @@ impl DashPanel {
         }
     }
 
-    /// Asks for WM_MOUSELEAVE (sent at once if the mouse is already outside).
-    pub fn track_leave(&self) {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-        };
-        let mut t = TRACKMOUSEEVENT {
-            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE,
-            hwndTrack: self.hwnd,
-            dwHoverTime: 0,
-        };
+    /// True while the cursor is over the panel. Used by the hover check: a timer
+    /// (only while the panel was opened by hovering the island) instead of
+    /// WM_MOUSELEAVE, which Windows sends at once when the panel appears under a
+    /// cursor that has not moved yet, and which made the island open and close in a loop.
+    pub fn cursor_inside(&self) -> bool {
+        let mut p = POINT::default();
+        let r = self.rect();
         unsafe {
-            let _ = TrackMouseEvent(&mut t);
+            if GetCursorPos(&mut p).is_err() {
+                return true;
+            }
         }
+        p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
     }
 
     pub fn close(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), HOVER_TIMER);
+        }
         if self.surface.take().is_some() {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);

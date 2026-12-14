@@ -2617,9 +2617,12 @@ mod app {
                     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
                 }
             }
-            WM_MOUSELEAVE => {
+            WM_TIMER if wp.0 == crate::dashpanel::HOVER_TIMER => {
                 with_app(|a| {
-                    if a.dash.as_ref().is_some_and(|d| d.hover_mode && d.is_open()) {
+                    if a.dash
+                        .as_ref()
+                        .is_some_and(|d| d.hover_mode && d.is_open() && !d.cursor_inside())
+                    {
                         a.close_dash();
                     }
                 });
@@ -2630,9 +2633,6 @@ mod app {
                 with_app(|a| {
                     if let Some(d) = &mut a.dash {
                         d.hover(&a.gfx, x, y);
-                        if d.hover_mode {
-                            d.track_leave();
-                        }
                     }
                 });
                 LRESULT(0)
