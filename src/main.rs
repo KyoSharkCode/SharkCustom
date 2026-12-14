@@ -878,6 +878,15 @@ mod app {
                 }
                 return;
             }
+            if !self.island.as_ref().is_some_and(|i| i.can_expand()) {
+                return;
+            }
+            // Load everything the dashboard needs (GPU library, cover) before the island
+            // starts growing, so the swap at the end is instant.
+            if self.sampler.is_none() {
+                self.prepare_dash();
+                self.start_dash_data();
+            }
             let Some(i) = &mut self.island else { return };
             let (w, h) = DashPanel::size(i.scale());
             let (x, y) = i.dash_origin(w);
@@ -899,9 +908,22 @@ mod app {
                 return;
             };
             self.prepare_dash();
-            let usage = self.start_dash_data();
+            // The readings started when the island began to grow: this second sample
+            // already has a CPU value.
+            let usage = match &mut self.sampler {
+                Some(s) => s.sample(),
+                None => self.start_dash_data(),
+            };
             if let Some(d) = &mut self.dash {
                 d.open_at(&self.gfx, usage, x, y, scale, hover);
+            }
+            // Wait for the dashboard to be composed before hiding the grown island
+            // under it, so there is no empty frame in between.
+            unsafe {
+                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            }
+            if let Some(i) = &mut self.island {
+                i.hide_under_dash();
             }
         }
 
@@ -945,12 +967,14 @@ mod app {
             i.set_still(light);
             i.set_docked(&self.gfx, docked);
             i.set_asleep(&self.gfx, sleeping);
-            if sleeping
-                && self
-                    .dash
-                    .as_ref()
-                    .is_some_and(|d| d.hover_mode && d.is_open())
-            {
+            // Asleep: close a dashboard opened from the island, and stop the readings
+            // started for one that was still growing.
+            let dash_open = self.dash.as_ref().is_some_and(|d| d.is_open());
+            let hover_open = self
+                .dash
+                .as_ref()
+                .is_some_and(|d| d.hover_mode && d.is_open());
+            if sleeping && (hover_open || (!dash_open && self.sampler.is_some())) {
                 self.close_dash();
             }
         }

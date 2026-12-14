@@ -206,9 +206,7 @@ impl Island {
         if self.expanding {
             self.expanding = false;
             self.expanded = true;
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
+            // Stays visible until the dashboard is on screen (see `hide_under_dash`).
             Done::Expanded
         } else {
             Done::Settled
@@ -227,6 +225,18 @@ impl Island {
             return Some(self.finish());
         }
         None
+    }
+
+    /// Awake and resting: hovering or clicking it may grow it into the dashboard.
+    pub fn can_expand(&self) -> bool {
+        !self.asleep && !self.expanding && !self.expanded
+    }
+
+    /// The dashboard is already on screen on top of the grown island: hide the island.
+    pub fn hide_under_dash(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
     }
 
     /// The dashboard closed: shrink back from its rectangle.
