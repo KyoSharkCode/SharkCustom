@@ -167,11 +167,6 @@ impl DashPanel {
         self.surface.is_some()
     }
 
-    pub fn open(&mut self, gfx: &Gfx, usage: Usage, left: i32, bottom: i32, scale: f32) {
-        let (_, h) = DashPanel::size(scale);
-        self.open_at(gfx, usage, left, bottom - h, scale, false);
-    }
-
     /// Opens with its top-left corner at (x, y). `hover_mode`: see the field.
     pub fn open_at(
         &mut self,

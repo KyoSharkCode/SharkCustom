@@ -1,6 +1,7 @@
 //! SharkCustom: a lightweight personalization layer for Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod calendar;
 mod config;
 mod gamemode;
 mod layout;
@@ -21,6 +22,8 @@ mod audiopanel;
 mod autostart;
 #[cfg(windows)]
 mod bar;
+#[cfg(windows)]
+mod calpanel;
 #[cfg(windows)]
 mod dashpanel;
 #[cfg(windows)]
@@ -184,6 +187,7 @@ mod app {
         island_hover: bool,
         settings: Option<crate::settings::Settings>,
         logo: crate::logo::Logo,
+        calendar: Option<crate::calpanel::CalPanel>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -263,6 +267,7 @@ mod app {
         register_class(w!("SharkCustomHora"), Some(dash_proc));
         register_class(w!("SharkCustomIsla"), Some(island_proc));
         register_class(w!("SharkCustomAjustes"), Some(settings_proc));
+        register_class(w!("SharkCustomCalendario"), Some(calendar_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -331,6 +336,7 @@ mod app {
             media: Some(crate::media::Media::start(main, WM_APP_MEDIA)),
             island_hover: false,
             settings: None,
+            calendar: None,
             logo: crate::logo::Logo {
                 style: crate::logo::Style::Grid,
                 image: None,
@@ -963,6 +969,7 @@ mod app {
             self.close_tray_panel();
             self.close_net_panel();
             self.close_dash();
+            self.close_calendar();
             if self.apanel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -1010,6 +1017,46 @@ mod app {
             {
                 self.close_dash();
             }
+            if self
+                .calendar
+                .as_ref()
+                .is_some_and(|p| p.is_open() && p.hwnd != fg)
+            {
+                self.close_calendar();
+            }
+        }
+
+        fn close_calendar(&mut self) {
+            if let Some(c) = &mut self.calendar {
+                c.close();
+            }
+        }
+
+        fn toggle_calendar(&mut self, left: i32, bottom: i32, scale: f32) {
+            if self.calendar.as_ref().is_some_and(|c| c.is_open()) {
+                self.close_calendar();
+                return;
+            }
+            self.close_tray_panel();
+            self.close_audio_panel();
+            self.close_net_panel();
+            self.close_dash();
+            if self.calendar.is_none() {
+                let hide = self.status.as_ref().is_some_and(|s| s.obs)
+                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                self.calendar = create_panel_window(w!("SharkCustomCalendario")).map(|h| {
+                    if hide {
+                        unsafe {
+                            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                        }
+                    }
+                    crate::calpanel::CalPanel::new(h)
+                });
+            }
+            let accent = self.cfg.accent_rgb();
+            if let Some(c) = &mut self.calendar {
+                c.open(&self.gfx, left, bottom, scale, accent);
+            }
         }
 
         fn close_dash(&mut self) {
@@ -1033,23 +1080,12 @@ mod app {
             }
         }
 
-        fn toggle_dash(&mut self, left: i32, bottom: i32, scale: f32) {
-            if self.dash.as_ref().is_some_and(|p| p.is_open()) {
-                self.close_dash();
-                return;
-            }
-            self.prepare_dash();
-            let usage = self.start_dash_data();
-            if let Some(d) = &mut self.dash {
-                d.open(&self.gfx, usage, left, bottom, scale);
-            }
-        }
-
         /// Closes the other panels and makes sure the dashboard window exists.
         fn prepare_dash(&mut self) {
             self.close_tray_panel();
             self.close_audio_panel();
             self.close_net_panel();
+            self.close_calendar();
             if self.dash.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -1235,6 +1271,7 @@ mod app {
                 return;
             }
             self.close_tray_panel();
+            self.close_calendar();
             self.close_audio_panel();
             self.close_dash();
             if self.npanel.is_none() {
@@ -1300,6 +1337,7 @@ mod app {
             self.close_audio_panel();
             self.close_net_panel();
             self.close_dash();
+            self.close_calendar();
             if self.panel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -2403,7 +2441,15 @@ mod app {
                         with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
                             .flatten()
                             .unwrap_or(1.0);
-                    with_app(|a| a.toggle_dash(left, bottom, scale));
+                    with_app(|a| a.toggle_calendar(left, bottom, scale));
+                    return LRESULT(0);
+                }
+                if let Some((Some(Click::Bell), _)) = res {
+                    with_app(|a| {
+                        a.close_calendar();
+                        a.close_dash();
+                    });
+                    open_uri(w!("ms-actioncenter:"));
                     return LRESULT(0);
                 }
                 if let Some((Some(Click::Net(left, bottom)), _)) = res {
@@ -3009,6 +3055,76 @@ mod app {
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
         }
     }
+    unsafe extern "system" fn calendar_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+        };
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    with_app(|a| a.close_calendar());
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                with_app(|a| a.close_calendar());
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut t);
+                }
+                with_app(|a| {
+                    if let Some(c) = &mut a.calendar {
+                        c.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                with_app(|a| {
+                    if let Some(c) = &mut a.calendar {
+                        c.hover(&a.gfx, -1, -1);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+                with_app(|a| {
+                    if let Some(c) = &mut a.calendar {
+                        c.wheel(&a.gfx, delta);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(c) = &mut a.calendar
+                        && let Some(act) = c.act_at(x, y)
+                    {
+                        c.act(&a.gfx, act);
+                    }
+                });
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
     unsafe extern "system" fn dash_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
             WM_ACTIVATE => {

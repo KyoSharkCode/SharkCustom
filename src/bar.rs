@@ -58,6 +58,8 @@ enum Kind {
     Tray,
     /// Stacked clock (foot of the main bar).
     Clock,
+    /// Notifications (above the clock).
+    Bell,
 }
 
 pub enum Click {
@@ -69,8 +71,10 @@ pub enum Click {
     Volume(i32, i32),
     /// The network icon: same anchor for the network panel.
     Net(i32, i32),
-    /// The clock: same anchor for the dashboard.
+    /// The clock: same anchor for the calendar.
     Clock(i32, i32),
+    /// The bell: Windows' notification centre.
+    Bell,
 }
 
 pub struct Bar {
@@ -220,7 +224,14 @@ impl Bar {
         // Wave bar: the tray button and clock close the block. Full bar: they sit at
         // the foot of the edge (added below).
         if self.foot && !self.full {
-            kinds.extend([Kind::Sep, Kind::Volume, Kind::Net, Kind::Tray, Kind::Clock]);
+            kinds.extend([
+                Kind::Sep,
+                Kind::Volume,
+                Kind::Net,
+                Kind::Tray,
+                Kind::Bell,
+                Kind::Clock,
+            ]);
         }
         let mut pos = pad;
         let mut raw = Vec::new();
@@ -231,7 +242,7 @@ impl Bar {
             let len = match k {
                 Kind::Sep => sep,
                 Kind::Status => dot,
-                Kind::Tray | Kind::Volume | Kind::Net => self.px(28.0),
+                Kind::Tray | Kind::Volume | Kind::Net | Kind::Bell => self.px(28.0),
                 Kind::Clock => {
                     if crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed) {
                         self.px(88.0)
@@ -257,12 +268,15 @@ impl Bar {
         if self.foot && self.full {
             let (clock, tray) = (self.px(76.0), self.px(28.0));
             let clock_top = self.along() - pad - clock;
-            let tray_top = clock_top - gap - tray;
+            let bell_top = clock_top - gap - tray;
+            let tray_top = bell_top - gap - tray;
             let sep_top = tray_top - sep;
             self.elems
                 .push((Kind::Sep, rect(pad, sep_top, pad + item, sep_top + sep)));
             self.elems
                 .push((Kind::Tray, rect(pad, tray_top, pad + item, tray_top + tray)));
+            self.elems
+                .push((Kind::Bell, rect(pad, bell_top, pad + item, bell_top + tray)));
             self.elems.push((
                 Kind::Clock,
                 rect(pad, clock_top, pad + item, clock_top + clock),
@@ -670,6 +684,40 @@ impl Bar {
                     Kind::Clock => {
                         self.paint_clock(gfx, dc, r, alpha)?;
                     }
+                    Kind::Bell => {
+                        if self.hover == Some(i) {
+                            dc.FillRoundedRectangle(&rrect(r, self.px(8.0)), &hover);
+                        }
+                        let q = |x: f32, y: f32| v(cx + self.px(x), cy + self.px(y));
+                        let geo = gfx.factory.CreatePathGeometry()?;
+                        let sink = geo.Open()?;
+                        sink.BeginFigure(q(-5.0, 3.5), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.AddLine(q(-5.0, -1.0));
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: q(-5.0, -4.5),
+                            point2: q(-2.5, -6.0),
+                            point3: q(0.0, -6.0),
+                        });
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: q(2.5, -6.0),
+                            point2: q(5.0, -4.5),
+                            point3: q(5.0, -1.0),
+                        });
+                        sink.AddLine(q(5.0, 3.5));
+                        sink.AddLine(q(6.3, 5.0));
+                        sink.AddLine(q(-6.3, 5.0));
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sink.BeginFigure(q(-1.8, 6.8), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: q(-1.3, 8.6),
+                            point2: q(1.3, 8.6),
+                            point3: q(1.8, 6.8),
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink.Close()?;
+                        let b = gfx.brush(color(0.914, 0.922, 0.945, 0.9 * alpha))?;
+                        dc.DrawGeometry(&geo, &b, self.px(1.4).max(1.0), None);
+                    }
                     Kind::Volume | Kind::Net => {
                         use std::sync::atomic::Ordering::Relaxed;
                         if self.hover == Some(i) {
@@ -837,7 +885,13 @@ impl Bar {
             let r = self.map(*cr);
             matches!(
                 k,
-                Kind::Logo | Kind::App(_) | Kind::Tray | Kind::Volume | Kind::Net | Kind::Clock
+                Kind::Logo
+                    | Kind::App(_)
+                    | Kind::Tray
+                    | Kind::Volume
+                    | Kind::Net
+                    | Kind::Clock
+                    | Kind::Bell
             ) && x >= r.left
                 && x < r.right
                 && y >= r.top
@@ -947,6 +1001,7 @@ impl Bar {
                 }
                 Click::None
             }
+            Some(Kind::Bell) => Click::Bell,
             Some(k @ (Kind::Tray | Kind::Volume | Kind::Net | Kind::Clock)) => {
                 let Some((_, cr)) = self.elems.iter().find(|(e, _)| *e == k) else {
                     return Click::None;
