@@ -12,6 +12,7 @@ pub struct Config {
     pub apariencia: Appearance,
     pub barra: BarConfig,
     pub pliegue: PillConfig,
+    pub isla: IslandConfig,
     pub lanzador: LauncherConfig,
     pub modo_juego: GameModeConfig,
     /// Per-monitor overrides, keyed by Windows' display name (e.g. "\\\\.\\DISPLAY1").
@@ -83,6 +84,19 @@ pub struct PillConfig {
     pub bandeja_agrupada: bool,
     /// Executable names whose tray icons are not shown (e.g. "OneDrive.exe").
     pub bandeja_ocultar: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct IslandConfig {
+    /// The island at the top centre of the main monitor.
+    pub mostrar: bool,
+}
+
+impl Default for IslandConfig {
+    fn default() -> Self {
+        Self { mostrar: true }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -299,6 +313,10 @@ mostrar = true             # hora y fecha arriba a la derecha, solo si la barra 
 bandeja = true             # iconos de las apps en segundo plano (clic: abrir; clic derecho: su menú).
 bandeja_agrupada = true    # true: un botón «^» abre un panel con los iconos; false: todos en el pliegue.
 bandeja_ocultar = []       # programas cuyo icono no quieres ver, p. ej. ["OneDrive.exe"]
+
+[isla]
+mostrar = true             # pastilla arriba en el centro: canción o hora; con el ratón encima se abre
+                           # el panel. Con una ventana maximizada se pasa a la barra y se abre con clic.
 
 [lanzador]
 tecla_windows = true       # la tecla Windows abre el lanzador de SharkCustom en vez del menú Inicio.

@@ -28,32 +28,47 @@ pub enum Cmd {
     Previous,
 }
 
+enum Msg {
+    Cmd(Cmd),
+    /// Windows says something changed.
+    Wake,
+    /// The dashboard is open: also follow the progress every second.
+    Live(bool),
+    Quit,
+}
+
 pub struct Media {
-    tx: Sender<Option<Cmd>>,
+    tx: Sender<Msg>,
     pub current: Arc<Mutex<Option<Track>>>,
 }
 
 impl Media {
-    /// Starts watching; `msg` is posted to `hwnd` when the track or its progress changes.
+    /// Starts watching; `msg` is posted to `hwnd` when the track changes (and, while
+    /// live, when its progress moves). Windows tells us about changes: no polling.
     pub fn start(hwnd: HWND, msg: u32) -> Media {
         let (tx, rx) = channel();
         let current = Arc::new(Mutex::new(None));
         let shared = current.clone();
         let target = hwnd.0 as isize;
+        let wake = tx.clone();
         let _ = std::thread::Builder::new()
             .name("musica".into())
-            .spawn(move || run(rx, shared, target, msg));
+            .spawn(move || run(rx, wake, shared, target, msg));
         Media { tx, current }
     }
 
     pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(Some(cmd));
+        let _ = self.tx.send(Msg::Cmd(cmd));
+    }
+
+    pub fn set_live(&self, live: bool) {
+        let _ = self.tx.send(Msg::Live(live));
     }
 }
 
 impl Drop for Media {
     fn drop(&mut self) {
-        let _ = self.tx.send(None);
+        let _ = self.tx.send(Msg::Quit);
     }
 }
 
@@ -124,7 +139,51 @@ fn read(
     })
 }
 
-fn run(rx: Receiver<Option<Cmd>>, shared: Arc<Mutex<Option<Track>>>, target: isize, msg: u32) {
+/// Change handlers on the current session, removed when it changes.
+struct Hooks {
+    session: GlobalSystemMediaTransportControlsSession,
+    props: i64,
+    playback: i64,
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        let _ = self.session.RemoveMediaPropertiesChanged(self.props);
+        let _ = self.session.RemovePlaybackInfoChanged(self.playback);
+    }
+}
+
+fn hook(session: GlobalSystemMediaTransportControlsSession, wake: &Sender<Msg>) -> Option<Hooks> {
+    use windows::Foundation::TypedEventHandler;
+    let w1 = wake.clone();
+    let props = session
+        .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = w1.send(Msg::Wake);
+            Ok(())
+        }))
+        .ok()?;
+    let w2 = wake.clone();
+    let playback = session
+        .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = w2.send(Msg::Wake);
+            Ok(())
+        }))
+        .ok()?;
+    Some(Hooks {
+        session,
+        props,
+        playback,
+    })
+}
+
+fn run(
+    rx: Receiver<Msg>,
+    wake: Sender<Msg>,
+    shared: Arc<Mutex<Option<Track>>>,
+    target: isize,
+    msg: u32,
+) {
+    use windows::Foundation::TypedEventHandler;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -138,15 +197,35 @@ fn run(rx: Receiver<Option<Cmd>>, shared: Arc<Mutex<Option<Track>>>, target: isi
             return;
         }
     };
+    let w = wake.clone();
+    let session_token = manager
+        .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = w.send(Msg::Wake);
+            Ok(())
+        }))
+        .ok();
     let post = || unsafe {
         let _ = PostMessageW(Some(HWND(target as *mut _)), msg, WPARAM(0), LPARAM(0));
     };
+    let mut hooks: Option<Hooks> = None;
     let mut last: Option<Track> = None;
-    let mut wait = Duration::ZERO;
+    let mut live = false;
+    let mut first = true;
     loop {
-        match rx.recv_timeout(wait) {
-            Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            Ok(Some(cmd)) => {
+        let playing = last.as_ref().is_some_and(|t| t.playing);
+        let got = if first {
+            first = false;
+            Ok(Msg::Wake)
+        } else if live && playing {
+            rx.recv_timeout(Duration::from_secs(1))
+        } else {
+            rx.recv()
+                .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+        };
+        match got {
+            Ok(Msg::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Msg::Live(on)) => live = on,
+            Ok(Msg::Cmd(cmd)) => {
                 if let Ok(s) = manager.GetCurrentSession() {
                     let op = match cmd {
                         Cmd::Toggle => s.TryTogglePlayPauseAsync(),
@@ -155,14 +234,20 @@ fn run(rx: Receiver<Option<Cmd>>, shared: Arc<Mutex<Option<Track>>>, target: isi
                     };
                     let _ = op.and_then(|o| o.get());
                 }
-                // Give the player a moment before reading again.
-                std::thread::sleep(Duration::from_millis(250));
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Msg::Wake) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
-        wait = Duration::from_secs(1);
+        // Follow the current session's own changes.
+        let current = manager.GetCurrentSession().ok();
+        let same = match (&hooks, &current) {
+            (Some(h), Some(c)) => h.session == *c,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            hooks = current.and_then(|c| hook(c, &wake));
+        }
         let now = read(&manager, last.as_ref());
-        // Progress moves every second while playing; otherwise only real changes.
         if now != last {
             if let Ok(mut g) = shared.lock() {
                 *g = now.clone();
@@ -170,5 +255,9 @@ fn run(rx: Receiver<Option<Cmd>>, shared: Arc<Mutex<Option<Track>>>, target: isi
             last = now;
             post();
         }
+    }
+    drop(hooks);
+    if let Some(t) = session_token {
+        let _ = manager.RemoveCurrentSessionChanged(t);
     }
 }

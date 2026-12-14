@@ -35,6 +35,9 @@ pub struct DashPanel {
     cover: Option<(Arc<Vec<u8>>, ID2D1Bitmap1)>,
     hits: Vec<(D2D_RECT_F, Act)>,
     hover: Option<Act>,
+    /// Opened from the island by the mouse: closes when the mouse leaves, never
+    /// takes the keyboard focus.
+    pub hover_mode: bool,
 }
 
 const DAYS: [&str; 7] = [
@@ -77,7 +80,21 @@ impl DashPanel {
             cover: None,
             hits: Vec::new(),
             hover: None,
+            hover_mode: false,
         }
+    }
+
+    /// Size in pixels at a scale.
+    pub fn size(scale: f32) -> (i32, i32) {
+        ((W * scale).round() as i32, (H * scale).round() as i32)
+    }
+
+    pub fn rect(&self) -> RECT {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut r);
+        }
+        r
     }
 
     fn px(&self, v: f32) -> f32 {
@@ -89,19 +106,26 @@ impl DashPanel {
     }
 
     pub fn open(&mut self, gfx: &Gfx, usage: Usage, left: i32, bottom: i32, scale: f32) {
+        let (_, h) = DashPanel::size(scale);
+        self.open_at(gfx, usage, left, bottom - h, scale, false);
+    }
+
+    /// Opens with its top-left corner at (x, y). `hover_mode`: see the field.
+    pub fn open_at(
+        &mut self,
+        gfx: &Gfx,
+        usage: Usage,
+        x: i32,
+        y: i32,
+        scale: f32,
+        hover_mode: bool,
+    ) {
         self.scale = scale;
         self.usage = usage;
-        let (w, h) = (self.px(W) as i32, self.px(H) as i32);
+        self.hover_mode = hover_mode;
+        let (w, h) = DashPanel::size(scale);
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                left,
-                bottom - h,
-                w,
-                h,
-                SWP_NOACTIVATE,
-            );
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
         match gfx.surface(self.hwnd, w as u32, h as u32) {
             Ok(s) => self.surface = Some(s),
@@ -113,8 +137,29 @@ impl DashPanel {
         self.hover = None;
         self.draw(gfx);
         unsafe {
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            crate::launcher::take_focus(self.hwnd);
+            if hover_mode {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                self.track_leave();
+            } else {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                crate::launcher::take_focus(self.hwnd);
+            }
+        }
+    }
+
+    /// Asks for WM_MOUSELEAVE (sent at once if the mouse is already outside).
+    pub fn track_leave(&self) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+        };
+        let mut t = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.hwnd,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            let _ = TrackMouseEvent(&mut t);
         }
     }
 

@@ -25,6 +25,8 @@ mod dashpanel;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod island;
+#[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
 mod media;
@@ -168,9 +170,12 @@ mod app {
         /// Last traffic reading for the network panel's speeds.
         net_last: Option<(Instant, u64, u64)>,
         dash: Option<DashPanel>,
+        island: Option<crate::island::Island>,
         /// Only while the dashboard is open.
         sampler: Option<crate::sysinfo::Sampler>,
         media: Option<crate::media::Media>,
+        /// The dashboard being opened from the island was asked by the mouse (not a click).
+        island_hover: bool,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -248,6 +253,7 @@ mod app {
         register_class(w!("SharkCustomAudio"), Some(audio_panel_proc));
         register_class(w!("SharkCustomRed"), Some(net_panel_proc));
         register_class(w!("SharkCustomHora"), Some(dash_proc));
+        register_class(w!("SharkCustomIsla"), Some(island_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -311,8 +317,10 @@ mod app {
             wifi: None,
             net_last: None,
             dash: None,
+            island: None,
             sampler: None,
-            media: None,
+            media: Some(crate::media::Media::start(main, WM_APP_MEDIA)),
+            island_hover: false,
             fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
@@ -613,6 +621,7 @@ mod app {
 
         /// Shows the pill unless its monitor sleeps or the wave there has risen.
         fn refresh_pill(&mut self) {
+            self.refresh_island();
             let icons = self.tray_icons();
             let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor);
             let risen = self.primary_bar().is_some_and(|b| b.is_risen());
@@ -670,6 +679,13 @@ mod app {
             if old_v != v || old_m != muted {
                 let ctx = self.ctx();
                 self.bars.iter().for_each(|b| b.redraw_status(&ctx));
+                // A real change (not the first reading): the island shows it a moment.
+                if old_v != 101
+                    && v != 101
+                    && let Some(i) = &mut self.island
+                {
+                    i.flash_volume(&self.gfx, v, muted);
+                }
             }
             if let Some(p) = &mut self.apanel {
                 p.set_level(&self.gfx, vol, muted);
@@ -774,18 +790,28 @@ mod app {
             if self
                 .dash
                 .as_ref()
-                .is_some_and(|p| p.is_open() && p.hwnd != fg)
+                .is_some_and(|p| p.is_open() && p.hwnd != fg && !p.hover_mode)
             {
                 self.close_dash();
             }
         }
 
         fn close_dash(&mut self) {
+            let mut was_open = None;
             if let Some(d) = &mut self.dash {
+                if d.is_open() {
+                    was_open = Some(d.rect());
+                }
                 d.close();
+                d.hover_mode = false;
+            }
+            if let (Some(i), Some(r)) = (&mut self.island, was_open) {
+                i.collapse_from(&self.gfx, r);
             }
             self.sampler = None;
-            self.media = None;
+            if let Some(m) = &self.media {
+                m.set_live(false);
+            }
             unsafe {
                 let _ = KillTimer(Some(main_hwnd()), TIMER_DASH);
             }
@@ -796,6 +822,15 @@ mod app {
                 self.close_dash();
                 return;
             }
+            self.prepare_dash();
+            let usage = self.start_dash_data();
+            if let Some(d) = &mut self.dash {
+                d.open(&self.gfx, usage, left, bottom, scale);
+            }
+        }
+
+        /// Closes the other panels and makes sure the dashboard window exists.
+        fn prepare_dash(&mut self) {
             self.close_tray_panel();
             self.close_audio_panel();
             self.close_net_panel();
@@ -811,16 +846,112 @@ mod app {
                     DashPanel::new(h)
                 });
             }
+        }
+
+        /// Starts the once-a-second readings and the music progress for the dashboard.
+        fn start_dash_data(&mut self) -> crate::sysinfo::Usage {
             let mut sampler = crate::sysinfo::Sampler::new();
             let usage = sampler.sample();
             self.sampler = Some(sampler);
-            let main = main_hwnd();
-            self.media = Some(crate::media::Media::start(main, WM_APP_MEDIA));
-            if let Some(d) = &mut self.dash {
-                d.open(&self.gfx, usage, left, bottom, scale);
+            if let Some(m) = &self.media {
+                m.set_live(true);
             }
             unsafe {
-                SetTimer(Some(main), TIMER_DASH, 1000, None);
+                SetTimer(Some(main_hwnd()), TIMER_DASH, 1000, None);
+            }
+            // The dashboard starts with the music we already know.
+            let track = self
+                .media
+                .as_ref()
+                .and_then(|m| m.current.lock().ok().and_then(|g| g.clone()));
+            if let Some(d) = &mut self.dash {
+                d.set_track(&self.gfx, track);
+            }
+            usage
+        }
+
+        /// The island was hovered (or clicked while docked): grow it into the dashboard.
+        fn open_from_island(&mut self, hover: bool) {
+            if self.dash.as_ref().is_some_and(|d| d.is_open()) {
+                if !hover {
+                    self.close_dash();
+                }
+                return;
+            }
+            let Some(i) = &mut self.island else { return };
+            let (w, h) = DashPanel::size(i.scale());
+            let (x, y) = i.dash_origin(w);
+            let done = i.expand_to(&self.gfx, x, y, w, h);
+            self.island_hover = hover;
+            if done == Some(crate::island::Done::Expanded) {
+                self.show_island_dash();
+            }
+        }
+
+        /// The island finished growing: the real dashboard takes its place.
+        fn show_island_dash(&mut self) {
+            let hover = self.island_hover;
+            let Some((x, y, scale)) = self.island.as_ref().map(|i| {
+                let (w, _) = DashPanel::size(i.scale());
+                let (x, y) = i.dash_origin(w);
+                (x, y, i.scale())
+            }) else {
+                return;
+            };
+            self.prepare_dash();
+            let usage = self.start_dash_data();
+            if let Some(d) = &mut self.dash {
+                d.open_at(&self.gfx, usage, x, y, scale, hover);
+            }
+        }
+
+        /// Puts the island where it belongs: asleep in games, docked on the bar while
+        /// a window is maximized.
+        fn refresh_island(&mut self) {
+            let Some(primary) = self
+                .primary_bar()
+                .map(|b| b.monitor)
+                .or_else(|| self.island.as_ref().map(|i| i.monitor))
+            else {
+                return;
+            };
+            let m = primary.0 as isize;
+            let sleeping = self.status.as_ref().and_then(|s| s.sleeping_monitor) == Some(m)
+                || self.fullscreen.contains(&m)
+                || !self.cfg.isla.mostrar;
+            let light = self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.level == crate::gamemode::Level::Light);
+            let docked = self
+                .primary_bar()
+                .is_some_and(|b| b.mode == Mode::Visible && b.edge == Edge::Left && b.is_risen());
+            if self.island.is_none() && self.cfg.isla.mostrar {
+                self.island = create_overlay(w!("SharkCustomIsla"), w!("SharkCustom isla"))
+                    .ok()
+                    .map(|h| crate::island::Island::new(h, primary));
+                let track = self
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.current.lock().ok().and_then(|g| g.clone()));
+                if let Some(i) = &mut self.island {
+                    i.set_track(&self.gfx, track.as_ref());
+                }
+            }
+            let Some(i) = &mut self.island else { return };
+            if i.monitor != primary {
+                i.set_monitor(&self.gfx, primary);
+            }
+            i.set_still(light);
+            i.set_docked(&self.gfx, docked);
+            i.set_asleep(&self.gfx, sleeping);
+            if sleeping
+                && self
+                    .dash
+                    .as_ref()
+                    .is_some_and(|d| d.hover_mode && d.is_open())
+            {
+                self.close_dash();
             }
         }
 
@@ -837,6 +968,9 @@ mod app {
                 .media
                 .as_ref()
                 .and_then(|m| m.current.lock().ok().and_then(|g| g.clone()));
+            if let Some(i) = &mut self.island {
+                i.set_track(&self.gfx, track.as_ref());
+            }
             if let Some(d) = &mut self.dash
                 && d.is_open()
             {
@@ -1094,6 +1228,7 @@ mod app {
                 .chain(self.apanel.iter().map(|t| t.hwnd))
                 .chain(self.npanel.iter().map(|t| t.hwnd))
                 .chain(self.dash.iter().map(|t| t.hwnd))
+                .chain(self.island.iter().map(|t| t.hwnd))
                 .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
@@ -1129,6 +1264,9 @@ mod app {
             let ctx = self.ctx();
             for b in self.bars.iter().filter(|b| b.primary && b.is_awake()) {
                 b.draw(&ctx);
+            }
+            if let Some(i) = &mut self.island {
+                i.minute(&self.gfx);
             }
         }
 
@@ -2469,11 +2607,32 @@ mod app {
                 with_app(|a| a.close_dash());
                 LRESULT(0)
             }
+            WM_MOUSEACTIVATE => {
+                // Opened by the mouse from the island: never steal the focus.
+                let hover =
+                    with_app(|a| a.dash.as_ref().is_some_and(|d| d.hover_mode)).unwrap_or(false);
+                if hover {
+                    LRESULT(MA_NOACTIVATE as isize)
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+                }
+            }
+            WM_MOUSELEAVE => {
+                with_app(|a| {
+                    if a.dash.as_ref().is_some_and(|d| d.hover_mode && d.is_open()) {
+                        a.close_dash();
+                    }
+                });
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp.0);
                 with_app(|a| {
                     if let Some(d) = &mut a.dash {
                         d.hover(&a.gfx, x, y);
+                        if d.hover_mode {
+                            d.track_leave();
+                        }
                     }
                 });
                 LRESULT(0)
@@ -2490,6 +2649,46 @@ mod app {
                         });
                     }
                 });
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+    unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_MOUSEMOVE => {
+                // Not docked: the mouse alone opens it.
+                with_app(|a| {
+                    if a.island.as_ref().is_some_and(|i| !i.docked) {
+                        a.open_from_island(true);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                with_app(|a| a.open_from_island(false));
+                LRESULT(0)
+            }
+            WM_TIMER => {
+                match wp.0 {
+                    crate::island::TIMER_ANIM => {
+                        with_app(|a| {
+                            let done = a.island.as_mut().and_then(|i| i.step(&a.gfx));
+                            if done == Some(crate::island::Done::Expanded) {
+                                a.show_island_dash();
+                            }
+                        });
+                    }
+                    crate::island::TIMER_FLASH => {
+                        with_app(|a| {
+                            if let Some(i) = &mut a.island {
+                                i.end_flash(&a.gfx);
+                            }
+                        });
+                    }
+                    _ => {}
+                }
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
