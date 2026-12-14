@@ -8,6 +8,7 @@ mod layout;
 mod log;
 mod search;
 mod settingsmodel;
+mod theme;
 mod traydata;
 
 #[cfg(windows)]
@@ -56,6 +57,8 @@ mod taskbar;
 mod tray;
 #[cfg(windows)]
 mod traypanel;
+#[cfg(windows)]
+mod wallpaper;
 #[cfg(windows)]
 mod wifi;
 #[cfg(windows)]
@@ -130,6 +133,7 @@ mod app {
     const WM_APP_NET: u32 = WM_APP + 9;
     const WM_APP_WIFI: u32 = WM_APP + 10;
     const WM_APP_MEDIA: u32 = WM_APP + 11;
+    const WM_APP_WALLPAPER: u32 = WM_APP + 12;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -374,9 +378,11 @@ mod app {
         app.processes = app.scanner.scan();
         app.pinned = app.apps.len();
         app.sync_extras();
+        app.apply_theme();
+        crate::wallpaper::read_async(main, WM_APP_WALLPAPER);
         app.build();
         app.sync_taskbar_flag();
-        app.launcher = Launcher::new(w!("SharkCustomLanzador"), &app.cfg);
+        app.launcher = Launcher::new(w!("SharkCustomLanzador"));
         if let Some(l) = &mut app.launcher {
             l.refresh_index(main, WM_APP_INDEX);
         }
@@ -543,6 +549,32 @@ mod app {
         }
 
         /// Shows the reloaded configuration in the settings window, if it is open.
+        /// Works out the palette from the settings, the wallpaper colour and the
+        /// Windows light/dark mode. Returns whether it changed.
+        fn apply_theme(&mut self) -> bool {
+            let light = self.cfg.light_theme(crate::wallpaper::windows_light());
+            let (accent, tint) = match self.cfg.accent_fixed() {
+                Some(c) => (c, false),
+                None => match crate::theme::wallpaper() {
+                    Some(c) => (c, true),
+                    None => (crate::theme::DEFAULT_ACCENT, false),
+                },
+            };
+            let p = crate::theme::Palette::new(light, accent, tint);
+            let changed = p != crate::theme::get();
+            crate::theme::set(p);
+            changed
+        }
+
+        /// The wallpaper or the Windows theme changed: redraw only if our colours did.
+        fn theme_changed(&mut self) {
+            if self.apply_theme() {
+                crate::log!("Colores actualizados");
+                self.build();
+                self.refresh_settings();
+            }
+        }
+
         fn refresh_settings(&mut self) {
             if self.settings.is_none() {
                 return;
@@ -1053,9 +1085,8 @@ mod app {
                     crate::calpanel::CalPanel::new(h)
                 });
             }
-            let accent = self.cfg.accent_rgb();
             if let Some(c) = &mut self.calendar {
-                c.open(&self.gfx, left, bottom, scale, accent);
+                c.open(&self.gfx, left, bottom, scale);
             }
         }
 
@@ -1414,9 +1445,7 @@ mod app {
                 None
             };
             self.status = None;
-            if let Some(l) = &mut self.launcher {
-                l.set_accent(&self.cfg);
-            }
+            self.apply_theme();
             self.build();
             self.evaluate(true);
             self.update_winkey();
@@ -2362,6 +2391,22 @@ mod app {
                 WINDOWS_PENDING.store(false, Ordering::Relaxed);
                 with_app(|a| a.update_maximized());
                 LRESULT(0)
+            }
+            WM_APP_WALLPAPER => {
+                with_app(|a| a.theme_changed());
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                if wp.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                    crate::wallpaper::read_async(hwnd, WM_APP_WALLPAPER);
+                } else if lp.0 != 0 {
+                    let area =
+                        unsafe { PCWSTR(lp.0 as *const u16).to_string() }.unwrap_or_default();
+                    if area == "ImmersiveColorSet" {
+                        with_app(|a| a.theme_changed());
+                    }
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_DISPLAYCHANGE => unsafe {
                 SetTimer(Some(hwnd), TIMER_REBUILD, 1000, None);

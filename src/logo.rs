@@ -288,7 +288,7 @@ pub fn draw(
                 }
                 None => {
                     // No picture chosen (or it could not be read): an empty frame.
-                    let b = gfx.brush(color(0.663, 0.686, 0.741, alpha))?;
+                    let b = gfx.brush(th::soft(alpha))?;
                     dc.DrawRoundedRectangle(
                         &rrect(box_r(1.5, 1.5, 30.5, 30.5), 9.0 * u),
                         &b,

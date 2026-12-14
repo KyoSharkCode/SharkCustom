@@ -426,14 +426,14 @@ impl Island {
                 // Growing into the dashboard: take its colour.
                 let growing = self.expanding || self.expanded;
                 let bg = if growing {
-                    gfx.brush(color(0.071, 0.078, 0.102, 0.98))?
+                    gfx.brush(th::surface(0.98))?
                 } else {
-                    gfx.brush(color(0.043, 0.047, 0.063, 1.0))?
+                    gfx.brush(th::surface3(1.0))?
                 };
-                let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-                let soft = gfx.brush(color(0.663, 0.686, 0.741, 1.0))?;
-                let accent = gfx.brush(color(0.486, 0.776, 0.996, 1.0))?;
-                let track_b = gfx.brush(color(1.0, 1.0, 1.0, 0.14))?;
+                let fg = gfx.brush(th::text(1.0))?;
+                let soft = gfx.brush(th::soft(1.0))?;
+                let accent = gfx.brush(th::accent(1.0))?;
+                let track_b = gfx.brush(th::ink(0.14))?;
                 let radius = if docked || self.expanding || (animating && !hanging) {
                     p(14.0)
                 } else {

@@ -64,7 +64,7 @@ pub fn draw_skeleton(dc: &ID2D1DeviceContext, gfx: &Gfx, sx: f32, sy: f32, alpha
     if alpha <= 0.0 {
         return;
     }
-    let Ok(b) = gfx.brush(color(1.0, 1.0, 1.0, 0.07 * alpha.min(1.0))) else {
+    let Ok(b) = gfx.brush(th::ink(0.07 * alpha.min(1.0))) else {
         return;
     };
     for (l, t, r, bo, rad) in skeleton() {
@@ -337,13 +337,13 @@ impl DashPanel {
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
-                let fg = gfx.brush(color(0.914, 0.922, 0.945, k))?;
-                let soft = gfx.brush(color(0.663, 0.686, 0.741, k))?;
-                let faint = gfx.brush(color(0.663, 0.686, 0.741, 0.75 * k))?;
-                let accent = gfx.brush(color(0.486, 0.776, 0.996, k))?;
-                let track_b = gfx.brush(color(1.0, 1.0, 1.0, 0.10 * k))?;
-                let well = gfx.brush(color(1.0, 1.0, 1.0, 0.05 * k))?;
-                let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.08 * k))?;
+                let fg = gfx.brush(th::text(k))?;
+                let soft = gfx.brush(th::soft(k))?;
+                let faint = gfx.brush(th::soft(0.75 * k))?;
+                let accent = gfx.brush(th::accent(k))?;
+                let track_b = gfx.brush(th::ink(0.10 * k))?;
+                let well = gfx.brush(th::ink(0.05 * k))?;
+                let hov = gfx.brush(th::ink(0.08 * k))?;
                 let big = gfx.text_format(p(44.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let ampm = gfx.text_format(p(14.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let text = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -392,13 +392,10 @@ impl DashPanel {
                 };
                 unsafe {
                     let panel = rect(0.5, 0.5, wf - 0.5, hf - 0.5);
-                    dc.FillRoundedRectangle(
-                        &rrect(panel, p(16.0)),
-                        &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-                    );
+                    dc.FillRoundedRectangle(&rrect(panel, p(16.0)), &gfx.brush(th::surface(0.98))?);
                     dc.DrawRoundedRectangle(
                         &rrect(panel, p(16.0)),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                        &gfx.brush(th::ink(0.08))?,
                         1.0,
                         None,
                     );

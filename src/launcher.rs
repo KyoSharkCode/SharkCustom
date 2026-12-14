@@ -79,7 +79,6 @@ pub struct Launcher {
     loading: Arc<std::sync::atomic::AtomicBool>,
     recents: Vec<Entry>,
     user: String,
-    accent: (f32, f32, f32),
 }
 
 fn v(x: f32, y: f32) -> Vector2 {
@@ -192,7 +191,7 @@ fn short(name: &str, max: usize) -> String {
 }
 
 impl Launcher {
-    pub fn new(class: PCWSTR, cfg: &crate::config::Config) -> Option<Launcher> {
+    pub fn new(class: PCWSTR) -> Option<Launcher> {
         let hwnd = unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
             CreateWindowExW(
@@ -228,12 +227,7 @@ impl Launcher {
             loading: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             recents: load_recents(),
             user: std::env::var("USERNAME").unwrap_or_default(),
-            accent: cfg.accent_rgb(),
         })
-    }
-
-    pub fn set_accent(&mut self, cfg: &crate::config::Config) {
-        self.accent = cfg.accent_rgb();
     }
 
     /// Reads the app list in the background if it is missing or old. `notify` gets
@@ -577,10 +571,10 @@ impl Launcher {
         labels: &[(String, f32)],
     ) -> Result<()> {
         let p = |v: f32| (v * self.scale).round();
-        let (ar, ag, ab) = self.accent;
-        let text = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-        let dim = gfx.brush(color(0.62, 0.64, 0.70, 1.0))?;
-        let hover = gfx.brush(color(1.0, 1.0, 1.0, 0.07))?;
+        let (ar, ag, ab) = crate::theme::get().accent;
+        let text = gfx.brush(th::text(1.0))?;
+        let dim = gfx.brush(th::soft(1.0))?;
+        let hover = gfx.brush(th::ink(0.07))?;
         let selected = gfx.brush(color(ar, ag, ab, 0.16))?;
         let draw_text =
             |s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, b: &ID2D1SolidColorBrush| {
@@ -624,20 +618,17 @@ impl Launcher {
         unsafe {
             // Panel.
             let panel = rect(0.5, 0.5, w - 0.5, h - 0.5);
-            dc.FillRoundedRectangle(
-                &rrect(panel, p(16.0)),
-                &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-            );
+            dc.FillRoundedRectangle(&rrect(panel, p(16.0)), &gfx.brush(th::surface(0.98))?);
             dc.DrawRoundedRectangle(
                 &rrect(panel, p(16.0)),
-                &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                &gfx.brush(th::ink(0.08))?,
                 1.0,
                 None,
             );
 
             // Search box.
             let sb = rect(p(PAD), p(PAD), w - p(PAD), p(PAD + 44.0));
-            dc.FillRoundedRectangle(&rrect(sb, p(12.0)), &gfx.brush(color(1.0, 1.0, 1.0, 0.06))?);
+            dc.FillRoundedRectangle(&rrect(sb, p(12.0)), &gfx.brush(th::ink(0.06))?);
             dc.DrawRoundedRectangle(
                 &rrect(sb, p(12.0)),
                 &gfx.brush(color(ar, ag, ab, 0.45))?,
@@ -779,19 +770,13 @@ impl Launcher {
             dc.DrawLine(
                 v(p(PAD), foot - p(10.0)),
                 v(w - p(PAD), foot - p(10.0)),
-                &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                &gfx.brush(th::ink(0.08))?,
                 1.0,
                 None,
             );
             let (msg, brush) = match self.confirm {
-                Some(Act::Restart) => (
-                    "Pulsa otra vez para reiniciar",
-                    gfx.brush(color(0.95, 0.70, 0.45, 1.0))?,
-                ),
-                Some(Act::Shutdown) => (
-                    "Pulsa otra vez para apagar",
-                    gfx.brush(color(0.95, 0.70, 0.45, 1.0))?,
-                ),
+                Some(Act::Restart) => ("Pulsa otra vez para reiniciar", gfx.brush(th::warn(1.0))?),
+                Some(Act::Shutdown) => ("Pulsa otra vez para apagar", gfx.brush(th::warn(1.0))?),
                 _ => (self.user.as_str(), dim.clone()),
             };
             draw_text(
@@ -800,8 +785,8 @@ impl Launcher {
                 rect(p(PAD + 6.0), foot, w - p(PAD + 210.0), foot + p(36.0)),
                 &brush,
             );
-            let stroke = gfx.brush(color(0.77, 0.79, 0.84, 1.0))?;
-            let warn = gfx.brush(color(0.90, 0.35, 0.35, 0.35))?;
+            let stroke = gfx.brush(th::soft(1.0))?;
+            let warn = gfx.brush(th::bad(0.35))?;
             for (i, it) in self.items.iter().enumerate().skip(self.n_list) {
                 let r = it.r;
                 if self.confirm.as_ref() == Some(&it.act) {

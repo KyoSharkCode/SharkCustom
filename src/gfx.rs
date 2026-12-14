@@ -340,3 +340,50 @@ unsafe fn create_d3d(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
     }
     device.ok_or_else(|| Error::from(windows::Win32::Foundation::E_FAIL))
 }
+
+/// Theme colours (see `theme.rs`), ready for Direct2D.
+pub mod th {
+    use super::color;
+    use crate::theme::{self, Rgb};
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+
+    fn c((r, g, b): Rgb, a: f32) -> D2D1_COLOR_F {
+        color(r, g, b, a)
+    }
+    pub fn surface(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().surface, a)
+    }
+    pub fn surface2(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().surface2, a)
+    }
+    pub fn surface3(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().surface3, a)
+    }
+    pub fn text(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().text, a)
+    }
+    pub fn soft(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().soft, a)
+    }
+    pub fn faint(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().faint, a)
+    }
+    pub fn ink(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().ink, a)
+    }
+    pub fn accent(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().accent, a)
+    }
+    pub fn on_accent(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().on_accent, a)
+    }
+    pub fn warn(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().warn, a)
+    }
+    pub fn ok(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().ok, a)
+    }
+    pub fn bad(a: f32) -> D2D1_COLOR_F {
+        c(theme::get().bad, a)
+    }
+}

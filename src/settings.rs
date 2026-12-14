@@ -291,23 +291,23 @@ impl Settings {
     ) -> Result<()> {
         let p = |v: f32| self.px(v);
         let (wf, hf) = (p(W), p(H));
-        let (ar, ag, ab) = self.cfg.accent_rgb();
-        let bg = gfx.brush(color(0.071, 0.078, 0.102, 1.0))?;
-        let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-        let soft = gfx.brush(color(0.663, 0.686, 0.741, 1.0))?;
-        let faint = gfx.brush(color(0.435, 0.459, 0.518, 1.0))?;
-        let line = gfx.brush(color(1.0, 1.0, 1.0, 0.06))?;
-        let well = gfx.brush(color(1.0, 1.0, 1.0, 0.03))?;
-        let border = gfx.brush(color(1.0, 1.0, 1.0, 0.12))?;
-        let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.06))?;
-        let off = gfx.brush(color(1.0, 1.0, 1.0, 0.14))?;
-        let dark = gfx.brush(color(0.055, 0.063, 0.082, 1.0))?;
+        let (ar, ag, ab) = crate::theme::get().accent;
+        let bg = gfx.brush(th::surface(1.0))?;
+        let fg = gfx.brush(th::text(1.0))?;
+        let soft = gfx.brush(th::soft(1.0))?;
+        let faint = gfx.brush(th::faint(1.0))?;
+        let line = gfx.brush(th::ink(0.06))?;
+        let well = gfx.brush(th::ink(0.03))?;
+        let border = gfx.brush(th::ink(0.12))?;
+        let hov = gfx.brush(th::ink(0.06))?;
+        let off = gfx.brush(th::ink(0.14))?;
+        let dark = gfx.brush(th::surface2(1.0))?;
         let accent = gfx.brush(color(ar, ag, ab, 1.0))?;
         let accent_soft = gfx.brush(color(ar, ag, ab, 0.18))?;
         let accent_half = gfx.brush(color(ar, ag, ab, 0.55))?;
         let red = gfx.brush(color(0.77, 0.17, 0.11, 1.0))?;
-        let green = gfx.brush(color(0.498, 0.847, 0.608, 1.0))?;
-        let red_text = gfx.brush(color(1.0, 0.55, 0.55, 1.0))?;
+        let green = gfx.brush(th::ok(1.0))?;
+        let red_text = gfx.brush(th::bad(1.0))?;
         let title_f = gfx.text_format(p(22.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let label_f = gfx.text_format(p(14.0), DWRITE_FONT_WEIGHT_NORMAL)?;
         let text_f = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -378,7 +378,16 @@ impl Settings {
             unsafe { dc.FillRectangle(&close_r, &red) };
         }
         text("\u{E921}", &small_icons, min_r, &soft);
-        text("\u{E8BB}", &small_icons, close_r, &fg);
+        if hovered(&Act::Close) {
+            text(
+                "\u{E8BB}",
+                &small_icons,
+                close_r,
+                &gfx.brush(color(1.0, 1.0, 1.0, 1.0))?,
+            );
+        } else {
+            text("\u{E8BB}", &small_icons, close_r, &fg);
+        }
         hits.push((min_r, Act::Minimize));
         hits.push((close_r, Act::Close));
         hline(0.0, wf, p(TITLE_H));
@@ -652,16 +661,6 @@ impl Settings {
                     }
                     y += p(ROW_H + 6.0);
                 }
-                Kind::Soon(labels) => {
-                    let opts: Vec<(&str, &str)> = labels.iter().map(|l| (*l, *l)).collect();
-                    let probe: f32 = labels
-                        .iter()
-                        .map(|l| gfx.text_width(l, &center_f) + p(28.0))
-                        .sum();
-                    row_frame(y, p(ROW_H), probe, r.label, r.hint);
-                    seg(y, p(ROW_H), &opts, labels[0], false);
-                    y += p(ROW_H + 6.0);
-                }
                 Kind::Slider {
                     key,
                     min,
@@ -716,13 +715,20 @@ impl Settings {
                 Kind::Color(k) => {
                     let current = model::read_str(&self.cfg, *k).to_uppercase();
                     let h = p(ROW_H);
-                    let n = model::SWATCHES.len() as f32;
+                    let n = model::SWATCHES.len() as f32 + 1.0;
                     let cw = n * p(26.0) + (n - 1.0) * p(8.0);
                     row_frame(y, h, cw, r.label, r.hint);
                     let cy = y + h / 2.0;
                     let mut x = x1 - p(16.0) - cw;
-                    for hex in model::SWATCHES {
-                        let (cr, cg, cb) = parse_rgb(hex);
+                    for hex in std::iter::once("FONDO").chain(model::SWATCHES) {
+                        let wall = hex == "FONDO";
+                        let (cr, cg, cb) = if wall {
+                            crate::theme::wallpaper()
+                                .map(|c| crate::theme::fit_accent(c, crate::theme::get().light))
+                                .unwrap_or(crate::theme::get().soft)
+                        } else {
+                            parse_rgb(hex)
+                        };
                         let b = gfx.brush(color(cr, cg, cb, 1.0))?;
                         let center = windows_numerics::Vector2 {
                             X: x + p(13.0),
@@ -750,10 +756,22 @@ impl Settings {
                                 );
                             }
                         }
-                        hits.push((
-                            rect(x, cy - p(13.0), x + p(26.0), cy + p(13.0)),
-                            Act::Set(*k, Value::Str(hex.to_string())),
-                        ));
+                        let sr = rect(x, cy - p(13.0), x + p(26.0), cy + p(13.0));
+                        if wall {
+                            // Picture glyph: this swatch takes the colour from the wallpaper.
+                            let on = if crate::theme::luminance((cr, cg, cb)) > 0.35 {
+                                color(0.07, 0.08, 0.10, 1.0)
+                            } else {
+                                color(1.0, 1.0, 1.0, 1.0)
+                            };
+                            text("\u{E91B}", &small_icons, sr, &gfx.brush(on)?);
+                        }
+                        let value = if wall {
+                            "fondo".to_string()
+                        } else {
+                            hex.to_string()
+                        };
+                        hits.push((sr, Act::Set(*k, Value::Str(value))));
                         x += p(34.0);
                     }
                     y += h + p(6.0);

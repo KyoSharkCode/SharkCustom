@@ -93,8 +93,6 @@ pub enum Kind {
     Logo(Key, Key),
     /// Start with Windows (registry, not config.toml).
     Autostart,
-    /// Shown but not usable yet.
-    Soon(&'static [&'static str]),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +109,12 @@ fn row(label: &'static str, hint: &'static str, kind: Kind) -> Row {
 /// Accent colours offered.
 pub const SWATCHES: [&str; 6] = [
     "#7CC6FE", "#9B8CFF", "#7FD89B", "#FFB86B", "#FF8FAB", "#E9EBF1",
+];
+
+pub const THEMES: &[(&str, &str)] = &[
+    ("Oscuro", "oscuro"),
+    ("Claro", "claro"),
+    ("Como Windows", "windows"),
 ];
 
 pub const EDGES: &[(&str, &str)] = &[
@@ -156,7 +160,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             ),
             row(
                 "Color de acento",
-                "Botones activos, barras de uso y el punto de estado.",
+                "«Fondo» lo saca de tu fondo de pantalla. Se ajusta para leerse bien.",
                 Color(k("apariencia", "color_acento")),
             ),
             row(
@@ -173,8 +177,8 @@ pub fn rows(section: Section) -> Vec<Row> {
             ),
             row(
                 "Tema",
-                "El claro llegará más adelante.",
-                Soon(&["Oscuro", "Claro (pronto)"]),
+                "«Como Windows» sigue el modo claro u oscuro de Windows.",
+                Seg(k("apariencia", "tema"), THEMES),
             ),
             row(
                 "Punto de estado",
@@ -307,6 +311,7 @@ pub fn read(cfg: &Config, key: Key) -> Option<Value> {
     let g = &cfg.modo_juego;
     Some(match (key.table, key.key) {
         ("apariencia", "color_acento") => Str(a.color_acento.clone()),
+        ("apariencia", "tema") => Str(a.tema.clone()),
         ("apariencia", "opacidad") => Int(a.opacidad as i64),
         ("apariencia", "mostrar_estado") => Bool(a.mostrar_estado),
         ("apariencia", "reloj_12_horas") => Bool(a.reloj_12_horas),
@@ -405,7 +410,7 @@ mod tests {
                         assert!(read(&cfg, b).is_some());
                         a
                     }
-                    Kind::Autostart | Kind::Soon(_) => continue,
+                    Kind::Autostart => continue,
                 };
                 assert!(read(&cfg, key).is_some(), "{key:?}");
                 // The key is in the default file, under its section.

@@ -194,10 +194,10 @@ impl Pill {
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
                 let shape = fold(gfx, wf, hf, r, self.px(14.0))?;
-                let strong = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-                let soft = gfx.brush(color(0.914, 0.922, 0.945, 0.7))?;
+                let strong = gfx.brush(th::text(1.0))?;
+                let soft = gfx.brush(th::text(0.7))?;
                 unsafe {
-                    dc.FillGeometry(&shape, &gfx.brush(color(0.071, 0.078, 0.102, op))?, None);
+                    dc.FillGeometry(&shape, &gfx.brush(th::surface(op))?, None);
                     let t: Vec<u16> = time.encode_utf16().collect();
                     let d: Vec<u16> = date.encode_utf16().collect();
                     let iy = ((hf - isz) / 2.0).round();

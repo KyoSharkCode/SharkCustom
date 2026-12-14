@@ -37,7 +37,6 @@ pub struct CalPanel {
     pub hwnd: HWND,
     surface: Option<Surface>,
     scale: f32,
-    accent: (f32, f32, f32),
     /// Month shown: (year, month 1..=12).
     shown: (i32, u32),
     hits: Vec<(D2D_RECT_F, Act)>,
@@ -50,7 +49,6 @@ impl CalPanel {
             hwnd,
             surface: None,
             scale: 1.0,
-            accent: (0.486, 0.776, 0.996),
             shown: (2026, 1),
             hits: Vec::new(),
             hover: None,
@@ -62,9 +60,8 @@ impl CalPanel {
     }
 
     /// Opens beside the clock: `left` is the panel's left edge, `bottom` its bottom.
-    pub fn open(&mut self, gfx: &Gfx, left: i32, bottom: i32, scale: f32, accent: (f32, f32, f32)) {
+    pub fn open(&mut self, gfx: &Gfx, left: i32, bottom: i32, scale: f32) {
         self.scale = scale;
-        self.accent = accent;
         let t = unsafe { GetLocalTime() };
         self.shown = (t.wYear as i32, t.wMonth as u32);
         let (w, h) = ((W * scale).round() as i32, (H * scale).round() as i32);
@@ -147,17 +144,17 @@ impl CalPanel {
         let on_today = (year, month) == (today.0, today.1);
         let mut hits: Vec<(D2D_RECT_F, Act)> = Vec::new();
         let hover = self.hover;
-        let (ar, ag, ab) = self.accent;
+        let (ar, ag, ab) = crate::theme::get().accent;
         let res = gfx.draw(s, |dc| {
             let mut paint = || -> Result<()> {
-                let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-                let soft = gfx.brush(color(0.663, 0.686, 0.741, 1.0))?;
-                let faint = gfx.brush(color(0.435, 0.459, 0.518, 1.0))?;
-                let well = gfx.brush(color(1.0, 1.0, 1.0, 0.05))?;
-                let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.10))?;
-                let border = gfx.brush(color(1.0, 1.0, 1.0, 0.12))?;
+                let fg = gfx.brush(th::text(1.0))?;
+                let soft = gfx.brush(th::soft(1.0))?;
+                let faint = gfx.brush(th::faint(1.0))?;
+                let well = gfx.brush(th::ink(0.05))?;
+                let hov = gfx.brush(th::ink(0.10))?;
+                let border = gfx.brush(th::ink(0.12))?;
                 let accent = gfx.brush(color(ar, ag, ab, 1.0))?;
-                let on_accent = gfx.brush(color(0.055, 0.063, 0.082, 1.0))?;
+                let on_accent = gfx.brush(th::on_accent(1.0))?;
                 let small = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_NORMAL)?;
                 let big = gfx.text_format(p(20.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let month_f = gfx.text_format(p(14.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
@@ -187,13 +184,10 @@ impl CalPanel {
                 };
                 unsafe {
                     let panel = rect(0.5, 0.5, wf - 0.5, hf - 0.5);
-                    dc.FillRoundedRectangle(
-                        &rrect(panel, p(14.0)),
-                        &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-                    );
+                    dc.FillRoundedRectangle(&rrect(panel, p(14.0)), &gfx.brush(th::surface(0.98))?);
                     dc.DrawRoundedRectangle(
                         &rrect(panel, p(14.0)),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                        &gfx.brush(th::ink(0.08))?,
                         1.0,
                         None,
                     );

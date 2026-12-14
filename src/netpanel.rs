@@ -425,16 +425,16 @@ impl NetPanel {
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
-                let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-                let soft = gfx.brush(color(0.663, 0.686, 0.741, 1.0))?;
-                let faint = gfx.brush(color(1.0, 1.0, 1.0, 0.18))?;
-                let accent = gfx.brush(color(0.486, 0.776, 0.996, 1.0))?;
-                let sel = gfx.brush(color(0.486, 0.776, 0.996, 0.14))?;
-                let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.07))?;
-                let well = gfx.brush(color(1.0, 1.0, 1.0, 0.04))?;
-                let green = gfx.brush(color(0.498, 0.847, 0.608, 1.0))?;
-                let amber = gfx.brush(color(0.949, 0.769, 0.427, 1.0))?;
-                let line = gfx.brush(color(1.0, 1.0, 1.0, 0.12))?;
+                let fg = gfx.brush(th::text(1.0))?;
+                let soft = gfx.brush(th::soft(1.0))?;
+                let faint = gfx.brush(th::ink(0.18))?;
+                let accent = gfx.brush(th::accent(1.0))?;
+                let sel = gfx.brush(th::accent(0.14))?;
+                let hov = gfx.brush(th::ink(0.07))?;
+                let well = gfx.brush(th::ink(0.04))?;
+                let green = gfx.brush(th::ok(1.0))?;
+                let amber = gfx.brush(th::warn(1.0))?;
+                let line = gfx.brush(th::ink(0.12))?;
                 let bold = gfx.text_format(p(14.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let text = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_NORMAL)?;
                 let small = gfx.text_format(p(12.0), DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -475,13 +475,10 @@ impl NetPanel {
                 };
                 unsafe {
                     let panel = rect(0.5, 0.5, wf - 0.5, hf - 0.5);
-                    dc.FillRoundedRectangle(
-                        &rrect(panel, p(14.0)),
-                        &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-                    );
+                    dc.FillRoundedRectangle(&rrect(panel, p(14.0)), &gfx.brush(th::surface(0.98))?);
                     dc.DrawRoundedRectangle(
                         &rrect(panel, p(14.0)),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                        &gfx.brush(th::ink(0.08))?,
                         1.0,
                         None,
                     );
@@ -614,17 +611,12 @@ impl NetPanel {
                                 draw(&dots, &text, fr, &fg);
                             }
                             let cb = if is_hover(&Act::Connect) {
-                                gfx.brush(color(0.6, 0.83, 1.0, 1.0))?
+                                gfx.brush(th::accent(0.85))?
                             } else {
                                 accent.clone()
                             };
                             dc.FillRoundedRectangle(&rrect(c, p(8.0)), &cb);
-                            draw(
-                                "Conectar",
-                                &btn_text,
-                                c,
-                                &gfx.brush(color(0.055, 0.063, 0.082, 1.0))?,
-                            );
+                            draw("Conectar", &btn_text, c, &gfx.brush(th::surface2(1.0))?);
                         }
                     }
                     // Buttons.

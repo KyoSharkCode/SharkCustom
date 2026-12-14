@@ -470,13 +470,13 @@ impl AudioPanel {
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
-                let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-                let soft = gfx.brush(color(0.914, 0.922, 0.945, 0.7))?;
-                let faint = gfx.brush(color(0.914, 0.922, 0.945, 0.45))?;
-                let accent = gfx.brush(color(0.486, 0.776, 0.996, 1.0))?;
-                let sel = gfx.brush(color(0.486, 0.776, 0.996, 0.14))?;
-                let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.07))?;
-                let well = gfx.brush(color(1.0, 1.0, 1.0, 0.04))?;
+                let fg = gfx.brush(th::text(1.0))?;
+                let soft = gfx.brush(th::text(0.7))?;
+                let faint = gfx.brush(th::text(0.45))?;
+                let accent = gfx.brush(th::accent(1.0))?;
+                let sel = gfx.brush(th::accent(0.14))?;
+                let hov = gfx.brush(th::ink(0.07))?;
+                let well = gfx.brush(th::ink(0.04))?;
                 let text = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_NORMAL)?;
                 let small = gfx.text_format(p(12.0), DWRITE_FONT_WEIGHT_NORMAL)?;
                 let label = gfx.text_format(p(11.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
@@ -515,13 +515,10 @@ impl AudioPanel {
                     );
                 };
                 unsafe {
-                    dc.FillRoundedRectangle(
-                        &rrect(panel, p(14.0)),
-                        &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-                    );
+                    dc.FillRoundedRectangle(&rrect(panel, p(14.0)), &gfx.brush(th::surface(0.98))?);
                     dc.DrawRoundedRectangle(
                         &rrect(panel, p(14.0)),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                        &gfx.brush(th::ink(0.08))?,
                         1.0,
                         None,
                     );
@@ -533,10 +530,7 @@ impl AudioPanel {
                     draw(volume_glyph(snap.volume, snap.muted), &icons, mute_r, &fg);
                     let cy = (slider.top + slider.bottom) / 2.0;
                     let track = rect(slider.left, cy - p(2.0), slider.right, cy + p(2.0));
-                    dc.FillRoundedRectangle(
-                        &rrect(track, p(2.0)),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.14))?,
-                    );
+                    dc.FillRoundedRectangle(&rrect(track, p(2.0)), &gfx.brush(th::ink(0.14))?);
                     let v = snap.volume.unwrap_or(0) as f32 / 100.0;
                     let kx = slider.left + (slider.right - slider.left) * v;
                     let fill = rect(slider.left, cy - p(2.0), kx, cy + p(2.0));
@@ -674,14 +668,14 @@ impl AudioPanel {
                     if let Some(muted) = snap.mic_muted {
                         let (border, bg, label) = if muted {
                             (
-                                color(0.949, 0.769, 0.427, 1.0),
-                                color(0.949, 0.769, 0.427, 0.14),
+                                th::warn(1.0),
+                                th::warn(0.14),
                                 "Micrófono silenciado (clic para activarlo)",
                             )
                         } else {
                             (
-                                color(1.0, 1.0, 1.0, 0.12),
-                                color(1.0, 1.0, 1.0, if is_hover(&Act::Mic) { 0.07 } else { 0.0 }),
+                                th::ink(0.12),
+                                th::ink(if is_hover(&Act::Mic) { 0.07 } else { 0.0 }),
                                 "Silenciar micrófono",
                             )
                         };

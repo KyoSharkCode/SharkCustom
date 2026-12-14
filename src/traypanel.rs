@@ -175,23 +175,17 @@ impl TrayPanel {
             let paint = || -> Result<()> {
                 let panel = rect(0.5, 0.5, wf - 0.5, hf - 0.5);
                 unsafe {
-                    dc.FillRoundedRectangle(
-                        &rrect(panel, radius),
-                        &gfx.brush(color(0.071, 0.078, 0.102, 0.98))?,
-                    );
+                    dc.FillRoundedRectangle(&rrect(panel, radius), &gfx.brush(th::surface(0.98))?);
                     dc.DrawRoundedRectangle(
                         &rrect(panel, radius),
-                        &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
+                        &gfx.brush(th::ink(0.08))?,
                         1.0,
                         None,
                     );
                     if let Some(hv) = hover
                         && let Some((r, _)) = cells.get(hv)
                     {
-                        dc.FillRoundedRectangle(
-                            &rrect(*r, cr),
-                            &gfx.brush(color(1.0, 1.0, 1.0, 0.08))?,
-                        );
+                        dc.FillRoundedRectangle(&rrect(*r, cr), &gfx.brush(th::ink(0.08))?);
                     }
                     for ((r, _), (_, _, bmp)) in cells.iter().zip(icons) {
                         let x = ((r.left + r.right - isz) / 2.0).round();

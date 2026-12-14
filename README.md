@@ -54,7 +54,7 @@ Si la barra de Windows no vuelve o queda una franja vacía, ejecuta `SharkCustom
 
 ## Configuración
 
-`config.toml` se crea solo la primera vez, con comentarios en cada opción: color de acento, opacidad, posición de la barra (`izquierda`, `derecha` o `abajo`), ocultar o no la barra de Windows, ajustes por monitor (`visible`, `oculta` o `sin_barra`), apps fijadas (vacío = las mismas que tengas fijadas en la barra de Windows), reserva de espacio y todos los ajustes del modo juego (esperas, lista de juegos, lista de «no es un juego», apps pesadas y umbral de GPU).
+`config.toml` se crea solo la primera vez, con comentarios en cada opción: color de acento («fondo» lo saca de tu fondo de pantalla, o un #RRGGBB), tema (`oscuro`, `claro` o `windows`), opacidad, posición de la barra (`izquierda`, `derecha` o `abajo`), ocultar o no la barra de Windows, ajustes por monitor (`visible`, `oculta` o `sin_barra`), apps fijadas (vacío = las mismas que tengas fijadas en la barra de Windows), reserva de espacio y todos los ajustes del modo juego (esperas, lista de juegos, lista de «no es un juego», apps pesadas y umbral de GPU).
 
 ## Desarrollo
 

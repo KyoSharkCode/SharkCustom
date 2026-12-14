@@ -88,7 +88,6 @@ pub struct Bar {
     pub primary: bool,
     mon: RECT,
     scale: f32,
-    accent: (f32, f32, f32),
     opacity: f32,
     show_status: bool,
     /// Always covers its whole edge (no wave).
@@ -140,7 +139,6 @@ impl Bar {
             primary,
             mon,
             scale: monitor_scale(monitor),
-            accent: cfg.accent_rgb(),
             opacity: cfg.opacity(),
             show_status: cfg.apariencia.mostrar_estado && primary,
             full,
@@ -534,8 +532,8 @@ impl Bar {
 
     fn paint(&self, ctx: &Ctx, dc: &ID2D1DeviceContext) -> Result<()> {
         let gfx = ctx.gfx;
-        let (ar, ag, ab) = self.accent;
-        let base = |a: f32| color(0.071, 0.078, 0.102, a);
+        let (ar, ag, ab) = crate::theme::get().accent;
+        let base = |a: f32| th::surface(a);
         let dx = self.slide();
         let (top, bottom) = self.span();
         let c = self.along() / 2.0;
@@ -565,7 +563,7 @@ impl Bar {
                 dc.FillRoundedRectangle(&rrect(tab, self.px(7.0)), &gfx.brush(base(0.9 * k))?);
                 dc.DrawRoundedRectangle(
                     &rrect(tab, self.px(7.0)),
-                    &gfx.brush(color(1.0, 1.0, 1.0, 0.25 * k))?,
+                    &gfx.brush(th::ink(0.25 * k))?,
                     1.0,
                     None,
                 );
@@ -588,11 +586,11 @@ impl Bar {
         if alpha < 0.05 {
             return Ok(());
         }
-        let hover = gfx.brush(color(1.0, 1.0, 1.0, 0.08 * alpha))?;
+        let hover = gfx.brush(th::ink(0.08 * alpha))?;
         let accent = gfx.brush(color(ar, ag, ab, alpha))?;
         let accent_soft = gfx.brush(color(ar, ag, ab, 0.2 * alpha))?;
-        let line = gfx.brush(color(1.0, 1.0, 1.0, 0.14 * alpha))?;
-        let text = gfx.brush(color(0.914, 0.922, 0.945, alpha))?;
+        let line = gfx.brush(th::ink(0.14 * alpha))?;
+        let text = gfx.brush(th::text(alpha))?;
         let item_r = self.px(10.0);
         let shift = |r: D2D_RECT_F| self.map(rect(r.left + dx, r.top, r.right + dx, r.bottom));
         for (i, (kind, cr)) in self.elems.iter().enumerate() {
@@ -743,7 +741,7 @@ impl Bar {
                         });
                         sink.EndFigure(D2D1_FIGURE_END_OPEN);
                         sink.Close()?;
-                        let b = gfx.brush(color(0.914, 0.922, 0.945, 0.9 * alpha))?;
+                        let b = gfx.brush(th::text(0.9 * alpha))?;
                         dc.DrawGeometry(&geo, &b, self.px(1.4).max(1.0), None);
                     }
                     Kind::Volume | Kind::Net => {
@@ -766,12 +764,7 @@ impl Bar {
                             }
                         };
                         let f = gfx.icon_format(self.px(15.0))?;
-                        let b = gfx.brush(color(
-                            0.914,
-                            0.922,
-                            0.945,
-                            if dim { 0.45 } else { 0.9 } * alpha,
-                        ))?;
+                        let b = gfx.brush(th::text(if dim { 0.45 } else { 0.9 } * alpha))?;
                         let g: Vec<u16> = glyph.encode_utf16().collect();
                         dc.DrawText(
                             &g,
@@ -790,7 +783,7 @@ impl Bar {
                     Kind::Status => {
                         let col = match self.level {
                             Level::Normal => color(ar, ag, ab, 0.9 * alpha),
-                            Level::Light => color(0.949, 0.769, 0.427, 0.9 * alpha),
+                            Level::Light => th::warn(0.9 * alpha),
                         };
                         let d = self.px(3.0);
                         dc.FillEllipse(
@@ -822,8 +815,8 @@ impl Bar {
             let day: Vec<u16> = format!("{} {}", DAYS[(t.wDayOfWeek as usize) % 7], t.wDay)
                 .encode_utf16()
                 .collect();
-            let b1 = gfx.brush(color(0.914, 0.922, 0.945, a))?;
-            let b2 = gfx.brush(color(0.914, 0.922, 0.945, 0.7 * a))?;
+            let b1 = gfx.brush(th::text(a))?;
+            let b2 = gfx.brush(th::text(0.7 * a))?;
             let f1 = gfx.text_format(self.px(13.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             let f2 = gfx.text_format(self.px(10.0), DWRITE_FONT_WEIGHT_NORMAL)?;
             unsafe {
@@ -1126,7 +1119,7 @@ impl Bar {
         let (l, rr) = (r.left - self.px(6.0), r.right + self.px(6.0));
         for (txt, size, weight, op, h) in lines {
             let f = gfx.text_format(size, weight)?;
-            let b = gfx.brush(color(0.914, 0.922, 0.945, op * alpha))?;
+            let b = gfx.brush(th::text(op * alpha))?;
             let w: Vec<u16> = txt.encode_utf16().collect();
             unsafe {
                 f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;

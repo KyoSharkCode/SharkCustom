@@ -46,8 +46,10 @@ pub struct MonitorOverride {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
-    /// Accent colour as "#RRGGBB".
+    /// Accent colour as "#RRGGBB", or "fondo" to take it from the wallpaper.
     pub color_acento: String,
+    /// "oscuro", "claro" or "windows" (follows the Windows light/dark mode).
+    pub tema: String,
     /// Panel opacity, 40..=100 (percent).
     pub opacidad: u32,
     /// Shows a small status dot at the end of the bar (useful while testing game mode).
@@ -126,7 +128,8 @@ pub struct GameModeConfig {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            color_acento: "#7CC6FE".into(),
+            color_acento: "fondo".into(),
+            tema: "oscuro".into(),
             opacidad: 72,
             mostrar_estado: true,
             reloj_12_horas: true,
@@ -176,8 +179,23 @@ impl Default for GameModeConfig {
 }
 
 impl Config {
-    pub fn accent_rgb(&self) -> (f32, f32, f32) {
-        parse_hex(&self.apariencia.color_acento).unwrap_or((0.486, 0.776, 0.996))
+    /// The fixed accent colour, or `None` when it comes from the wallpaper.
+    pub fn accent_fixed(&self) -> Option<(f32, f32, f32)> {
+        let c = self.apariencia.color_acento.trim();
+        if c.eq_ignore_ascii_case("fondo") {
+            None
+        } else {
+            Some(parse_hex(c).unwrap_or(crate::theme::DEFAULT_ACCENT))
+        }
+    }
+
+    /// Whether to use the light theme; `windows_light` is the Windows setting.
+    pub fn light_theme(&self, windows_light: bool) -> bool {
+        match self.apariencia.tema.trim().to_lowercase().as_str() {
+            "claro" => true,
+            "windows" | "como windows" => windows_light,
+            _ => false,
+        }
     }
 
     pub fn opacity(&self) -> f32 {
@@ -297,7 +315,8 @@ pub const DEFAULT_FILE: &str = r##"# Configuración de SharkCustom (0.2)
 # en el menú del logo (clic en el botón de arriba de la barra).
 
 [apariencia]
-color_acento = "#7CC6FE"   # color en formato #RRGGBB
+color_acento = "fondo"     # "fondo" = sacado de tu fondo de pantalla, o un color #RRGGBB
+tema = "oscuro"            # "oscuro", "claro" o "windows" (sigue el modo claro u oscuro de Windows)
 opacidad = 72              # de 40 (muy transparente) a 100 (opaca)
 mostrar_estado = true      # punto al final de la barra: azul = normal, ámbar = ligero
 reloj_12_horas = true      # true: 1:05 p. m.; false: 13:05
