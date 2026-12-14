@@ -34,6 +34,23 @@ pub struct Gfx {
 pub const RETIRE_TIMER: usize = 0x5C01;
 const POP_IN: f32 = 0.18;
 const POP_OUT: f32 = 0.12;
+const SLIDE: f32 = 0.22;
+
+fn out_time(m: Motion) -> std::time::Duration {
+    std::time::Duration::from_secs_f32(match m {
+        Motion::Pop => POP_OUT,
+        Motion::Slide(..) => SLIDE,
+    })
+}
+
+/// How a surface comes in or goes away.
+#[derive(Clone, Copy)]
+pub enum Motion {
+    /// Fade with a slight zoom (panels).
+    Pop,
+    /// Slide by (dx, dy) px while fading (bars and island into the screen edge).
+    Slide(f32, f32),
+}
 
 pub struct Surface {
     swap: IDXGISwapChain1,
@@ -103,13 +120,22 @@ impl Gfx {
     /// Opening animation for a panel: fades in while growing slightly from 96 %.
     /// Runs on the compositor (no redraws). Call before the first draw.
     pub fn pop_in(&self, s: &Surface) {
-        let _ = self.pop(s, true);
+        let _ = self.pop(s, true, Motion::Pop);
+    }
+
+    /// Comes in from (dx, dy) px away (e.g. from behind the screen edge).
+    pub fn slide_in(&self, s: &Surface, dx: f32, dy: f32) {
+        let _ = self.pop(s, true, Motion::Slide(dx, dy));
     }
 
     /// Closes a panel with a short fade; the window is hidden and the surface
     /// freed when it ends (`flush_retired`).
     pub fn retire(&self, hwnd: HWND, s: Surface) {
-        if self.pop(&s, false).is_err() {
+        self.retire_with(hwnd, s, Motion::Pop);
+    }
+
+    pub fn retire_with(&self, hwnd: HWND, s: Surface, motion: Motion) {
+        if self.pop(&s, false, motion).is_err() {
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
                     hwnd,
@@ -120,14 +146,14 @@ impl Gfx {
         }
         self.retiring
             .borrow_mut()
-            .push((hwnd, s, std::time::Instant::now()));
+            .push((hwnd, s, std::time::Instant::now() + out_time(motion)));
         unsafe {
             let n = self.notify.get();
             if !n.is_invalid() {
                 windows::Win32::UI::WindowsAndMessaging::SetTimer(
                     Some(n),
                     RETIRE_TIMER,
-                    (POP_OUT * 1000.0) as u32 + 20,
+                    out_time(motion).as_millis() as u32 + 20,
                     None,
                 );
             }
@@ -136,10 +162,10 @@ impl Gfx {
 
     /// Hides the panels whose fade ended. Returns whether some are still fading.
     pub fn flush_retired(&self) -> bool {
-        let done = (POP_OUT * 1000.0) as u128;
+        let now = std::time::Instant::now();
         let mut list = self.retiring.borrow_mut();
-        list.retain(|(h, _, at)| {
-            if at.elapsed().as_millis() >= done {
+        list.retain(|(h, _, end)| {
+            if now >= *end {
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
                         *h,
@@ -166,7 +192,7 @@ impl Gfx {
         }
     }
 
-    fn pop(&self, s: &Surface, show: bool) -> Result<()> {
+    fn pop(&self, s: &Surface, show: bool, motion: Motion) -> Result<()> {
         unsafe {
             let d = &self.dcomp;
             // value(t) = c + l·t + q·t² + k·t³ over `secs`, then `to`.
@@ -189,6 +215,16 @@ impl Gfx {
                 a.End(secs as f64, to)?;
                 Ok(a)
             };
+            if let Motion::Slide(dx, dy) = motion {
+                let (a, b) = if show { (1.0, 0.0) } else { (0.0, 1.0) };
+                let fx = d.CreateEffectGroup()?;
+                fx.SetOpacity(&curve(1.0 - a, 1.0 - b, SLIDE)?)?;
+                s.visual.SetEffect(&fx)?;
+                s.visual.SetTransform(None::<&IDCompositionTransform>)?;
+                s.visual.SetOffsetX(&curve(dx * a, dx * b, SLIDE)?)?;
+                s.visual.SetOffsetY(&curve(dy * a, dy * b, SLIDE)?)?;
+                return d.Commit();
+            }
             let secs = if show { POP_IN } else { POP_OUT };
             let (o0, o1, s0, s1) = if show {
                 (0.0, 1.0, 0.96, 1.0)

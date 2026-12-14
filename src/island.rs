@@ -46,6 +46,8 @@ pub struct Island {
     scale: f32,
     pub docked: bool,
     asleep: bool,
+    /// Waking up: the next surface slides in from the edge.
+    slide_in: bool,
     /// Animations off (light mode).
     still: bool,
     /// Hidden behind the open dashboard.
@@ -87,6 +89,7 @@ impl Island {
             scale: monitor_scale(monitor),
             docked: false,
             asleep: true,
+            slide_in: false,
             still: false,
             expanded: false,
             expanding: false,
@@ -306,11 +309,13 @@ impl Island {
             self.expanding = false;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
-            // Free the GPU memory while asleep.
-            self.surface = None;
+            // Slide into the edge, then the window hides and the GPU memory is freed.
+            if let Some(s) = self.surface.take() {
+                gfx.retire_with(self.hwnd, s, self.edge_motion());
+            }
         } else if !self.expanded {
+            self.slide_in = true;
             self.cur = self.compact_rect();
             self.apply(gfx);
         }
@@ -400,7 +405,14 @@ impl Island {
                 let _ = s.resize(w as u32, h as u32);
             }
             None => match gfx.surface(self.hwnd, w as u32, h as u32) {
-                Ok(s) => self.surface = Some(s),
+                Ok(s) => {
+                    if std::mem::take(&mut self.slide_in)
+                        && let Motion::Slide(dx, dy) = self.edge_motion()
+                    {
+                        gfx.slide_in(&s, dx, dy);
+                    }
+                    self.surface = Some(s);
+                }
                 Err(e) => {
                     crate::log!("No pude crear la superficie de la isla: {e}");
                     return;
@@ -408,6 +420,16 @@ impl Island {
             },
         }
         self.draw(gfx);
+    }
+
+    /// Towards the edge it hangs from: up, or left when docked on the side bar.
+    fn edge_motion(&self) -> Motion {
+        let (_, _, w, h) = self.cur;
+        if self.docked {
+            Motion::Slide(-w, 0.0)
+        } else {
+            Motion::Slide(0.0, -h)
+        }
     }
 
     fn draw(&self, gfx: &Gfx) {

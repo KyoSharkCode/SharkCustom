@@ -1486,11 +1486,17 @@ mod app {
         /// Gathers inputs and updates game mode. `full` also rescans processes and GPU.
         fn evaluate(&mut self, full: bool) {
             self.tick += 1;
-            if full && self.tick.is_multiple_of(3) {
+            // While a game keeps us Light or asleep, look less often: leaving that
+            // state is not urgent (full screen exits arrive as events anyway).
+            let calm = self.status.as_ref().is_some_and(|s| {
+                s.level != crate::gamemode::Level::Normal || s.sleeping_monitor.is_some()
+            });
+            let (scan_every, gpu_every) = if calm { (6, 6) } else { (3, 2) };
+            if full && self.tick.is_multiple_of(scan_every) {
                 self.processes = self.scanner.scan();
             }
             if full
-                && self.tick.is_multiple_of(2)
+                && self.tick.is_multiple_of(gpu_every)
                 && let Some(g) = &mut self.gpu
             {
                 self.gpu_top = g
@@ -1542,7 +1548,7 @@ mod app {
                 let m = b.monitor.0 as isize;
                 let asleep = s.sleeping_monitor == Some(m) || self.fullscreen.contains(&m);
                 if asleep && b.is_awake() {
-                    b.sleep();
+                    b.sleep(&self.gfx);
                     slept = true;
                 } else if !asleep && !b.is_awake() {
                     b.wake(&ctx);

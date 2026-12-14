@@ -415,7 +415,13 @@ impl Bar {
         }
         if self.surface.is_none() {
             match ctx.gfx.surface(self.hwnd, w as u32, h as u32) {
-                Ok(s) => self.surface = Some(s),
+                Ok(s) => {
+                    // Comes out of the screen edge.
+                    if let Motion::Slide(dx, dy) = self.edge_motion() {
+                        ctx.gfx.slide_in(&s, dx, dy);
+                    }
+                    self.surface = Some(s);
+                }
                 Err(e) => crate::log!("No pude crear la superficie de la barra: {e}"),
             }
         }
@@ -426,13 +432,24 @@ impl Bar {
         self.draw(ctx);
     }
 
-    /// Hides the bar and frees its GPU buffers.
-    pub fn sleep(&mut self) {
+    /// Direction into the screen edge.
+    fn edge_motion(&self) -> Motion {
+        let a = self.across();
+        match self.edge {
+            Edge::Left => Motion::Slide(-a, 0.0),
+            Edge::Right => Motion::Slide(a, 0.0),
+            Edge::Bottom => Motion::Slide(0.0, a),
+        }
+    }
+
+    /// Slides the bar into the screen edge, then hides it and frees its GPU buffers.
+    pub fn sleep(&mut self, gfx: &Gfx) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_ANIM);
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
-        self.surface = None;
+        if let Some(s) = self.surface.take() {
+            gfx.retire_with(self.hwnd, s, self.edge_motion());
+        }
         self.hover = None;
         self.anim_start = None;
         self.rise = self.rise_target;
