@@ -68,6 +68,8 @@ pub enum Click {
     Volume(i32, i32),
     /// The network icon: same anchor for the network panel.
     Net(i32, i32),
+    /// The clock: same anchor for the dashboard.
+    Clock(i32, i32),
 }
 
 pub struct Bar {
@@ -936,7 +938,7 @@ impl Bar {
                 }
                 Click::None
             }
-            Some(k @ (Kind::Tray | Kind::Volume | Kind::Net)) => {
+            Some(k @ (Kind::Tray | Kind::Volume | Kind::Net | Kind::Clock)) => {
                 let Some((_, cr)) = self.elems.iter().find(|(e, _)| *e == k) else {
                     return Click::None;
                 };
@@ -961,6 +963,8 @@ impl Bar {
                     Click::Volume(left, bottom)
                 } else if k == Kind::Net {
                     Click::Net(left, bottom)
+                } else if k == Kind::Clock {
+                    Click::Clock(left, bottom)
                 } else {
                     Click::Tray(left, bottom)
                 }

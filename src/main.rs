@@ -21,9 +21,13 @@ mod autostart;
 #[cfg(windows)]
 mod bar;
 #[cfg(windows)]
+mod dashpanel;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod launcher;
+#[cfg(windows)]
+mod media;
 #[cfg(windows)]
 mod monitors;
 #[cfg(windows)]
@@ -34,6 +38,8 @@ mod netpanel;
 mod pill;
 #[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod sysinfo;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
@@ -73,6 +79,7 @@ mod app {
     use crate::audiopanel::{Act as AudioAct, AudioPanel};
     use crate::bar::{self, Bar, Click, Ctx};
     use crate::config::{self, Config};
+    use crate::dashpanel::{Act as DashAct, DashPanel};
     use crate::gamemode::{Detector, Inputs, Status};
     use crate::gfx::Gfx;
     use crate::launcher::{self, Act, Launcher};
@@ -112,6 +119,7 @@ mod app {
     const WM_APP_AUDIO: u32 = WM_APP + 8;
     const WM_APP_NET: u32 = WM_APP + 9;
     const WM_APP_WIFI: u32 = WM_APP + 10;
+    const WM_APP_MEDIA: u32 = WM_APP + 11;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -123,6 +131,7 @@ mod app {
     const TIMER_TRAY: usize = 5;
     const TIMER_NET: usize = 6;
     const TIMER_NETRATE: usize = 7;
+    const TIMER_DASH: usize = 8;
 
     const CMD_RELOAD: i32 = 1;
     const CMD_EDIT: i32 = 2;
@@ -158,6 +167,10 @@ mod app {
         wifi: Option<crate::wifi::Wifi>,
         /// Last traffic reading for the network panel's speeds.
         net_last: Option<(Instant, u64, u64)>,
+        dash: Option<DashPanel>,
+        /// Only while the dashboard is open.
+        sampler: Option<crate::sysinfo::Sampler>,
+        media: Option<crate::media::Media>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -234,6 +247,7 @@ mod app {
         register_class(w!("SharkCustomBandeja"), Some(panel_proc));
         register_class(w!("SharkCustomAudio"), Some(audio_panel_proc));
         register_class(w!("SharkCustomRed"), Some(net_panel_proc));
+        register_class(w!("SharkCustomHora"), Some(dash_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -296,6 +310,9 @@ mod app {
             npanel: None,
             wifi: None,
             net_last: None,
+            dash: None,
+            sampler: None,
+            media: None,
             fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
@@ -713,6 +730,7 @@ mod app {
             };
             self.close_tray_panel();
             self.close_net_panel();
+            self.close_dash();
             if self.apanel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -753,6 +771,77 @@ mod app {
             {
                 self.close_net_panel();
             }
+            if self
+                .dash
+                .as_ref()
+                .is_some_and(|p| p.is_open() && p.hwnd != fg)
+            {
+                self.close_dash();
+            }
+        }
+
+        fn close_dash(&mut self) {
+            if let Some(d) = &mut self.dash {
+                d.close();
+            }
+            self.sampler = None;
+            self.media = None;
+            unsafe {
+                let _ = KillTimer(Some(main_hwnd()), TIMER_DASH);
+            }
+        }
+
+        fn toggle_dash(&mut self, left: i32, bottom: i32, scale: f32) {
+            if self.dash.as_ref().is_some_and(|p| p.is_open()) {
+                self.close_dash();
+                return;
+            }
+            self.close_tray_panel();
+            self.close_audio_panel();
+            self.close_net_panel();
+            if self.dash.is_none() {
+                let hide = self.status.as_ref().is_some_and(|s| s.obs)
+                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                self.dash = create_panel_window(w!("SharkCustomHora")).map(|h| {
+                    if hide {
+                        unsafe {
+                            let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                        }
+                    }
+                    DashPanel::new(h)
+                });
+            }
+            let mut sampler = crate::sysinfo::Sampler::new();
+            let usage = sampler.sample();
+            self.sampler = Some(sampler);
+            let main = main_hwnd();
+            self.media = Some(crate::media::Media::start(main, WM_APP_MEDIA));
+            if let Some(d) = &mut self.dash {
+                d.open(&self.gfx, usage, left, bottom, scale);
+            }
+            unsafe {
+                SetTimer(Some(main), TIMER_DASH, 1000, None);
+            }
+        }
+
+        fn dash_tick(&mut self) {
+            if let (Some(d), Some(s)) = (&mut self.dash, &mut self.sampler)
+                && d.is_open()
+            {
+                d.set_usage(&self.gfx, s.sample());
+            }
+        }
+
+        fn media_changed(&mut self) {
+            let track = self
+                .media
+                .as_ref()
+                .and_then(|m| m.current.lock().ok().and_then(|g| g.clone()));
+            if let Some(d) = &mut self.dash
+                && d.is_open()
+            {
+                d.set_track(&self.gfx, track);
+            }
         }
 
         fn close_net_panel(&mut self) {
@@ -773,6 +862,7 @@ mod app {
             }
             self.close_tray_panel();
             self.close_audio_panel();
+            self.close_dash();
             if self.npanel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -835,6 +925,7 @@ mod app {
             }
             self.close_audio_panel();
             self.close_net_panel();
+            self.close_dash();
             if self.panel.is_none() {
                 let hide = self.status.as_ref().is_some_and(|s| s.obs)
                     && self.cfg.modo_juego.ocultar_en_captura_con_obs;
@@ -1002,6 +1093,7 @@ mod app {
                 .chain(self.panel.iter().map(|t| t.hwnd))
                 .chain(self.apanel.iter().map(|t| t.hwnd))
                 .chain(self.npanel.iter().map(|t| t.hwnd))
+                .chain(self.dash.iter().map(|t| t.hwnd))
                 .chain(self.launcher.iter().map(|l| l.hwnd))
             {
                 unsafe {
@@ -1571,6 +1663,9 @@ mod app {
                             a.build();
                         });
                     },
+                    TIMER_DASH => {
+                        with_app(|a| a.dash_tick());
+                    }
                     TIMER_NETRATE => {
                         with_app(|a| a.net_rates());
                     }
@@ -1627,6 +1722,10 @@ mod app {
                         a.sync_volume();
                     }
                 });
+                LRESULT(0)
+            }
+            WM_APP_MEDIA => {
+                with_app(|a| a.media_changed());
                 LRESULT(0)
             }
             WM_APP_WIFI => {
@@ -1747,6 +1846,14 @@ mod app {
                     }
                 }
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
+                if let Some((Some(Click::Clock(left, bottom)), _)) = res {
+                    let scale =
+                        with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
+                            .flatten()
+                            .unwrap_or(1.0);
+                    with_app(|a| a.toggle_dash(left, bottom, scale));
+                    return LRESULT(0);
+                }
                 if let Some((Some(Click::Net(left, bottom)), _)) = res {
                     let scale =
                         with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
@@ -2345,6 +2452,44 @@ mod app {
                     Some(NetAct::Connect) => connect_typed(),
                     _ => {}
                 }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+    unsafe extern "system" fn dash_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    with_app(|a| a.close_dash());
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                with_app(|a| a.close_dash());
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(d) = &mut a.dash {
+                        d.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    let act = a.dash.as_ref().and_then(|d| d.act_at(x, y));
+                    if let (Some(act), Some(m)) = (act, &a.media) {
+                        m.send(match act {
+                            DashAct::Previous => crate::media::Cmd::Previous,
+                            DashAct::Toggle => crate::media::Cmd::Toggle,
+                            DashAct::Next => crate::media::Cmd::Next,
+                        });
+                    }
+                });
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

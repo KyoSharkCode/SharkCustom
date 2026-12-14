@@ -238,6 +238,44 @@ impl Gfx {
         }
     }
 
+    /// Decodes an image file in memory (PNG, JPEG...), scaled to fit `max` px, into a
+    /// GPU bitmap.
+    pub fn image_bitmap(&self, bytes: &[u8], max: u32) -> Option<ID2D1Bitmap1> {
+        unsafe {
+            (|| -> Result<ID2D1Bitmap1> {
+                let stream = self.wic.CreateStream()?;
+                stream.InitializeFromMemory(bytes)?;
+                let decoder = self.wic.CreateDecoderFromStream(
+                    &stream,
+                    std::ptr::null(),
+                    WICDecodeMetadataCacheOnDemand,
+                )?;
+                let frame = decoder.GetFrame(0)?;
+                let (mut w, mut h) = (0u32, 0u32);
+                frame.GetSize(&mut w, &mut h)?;
+                let k = (max as f32 / w.max(h).max(1) as f32).min(1.0);
+                let scaler = self.wic.CreateBitmapScaler()?;
+                scaler.Initialize(
+                    &frame,
+                    ((w as f32 * k) as u32).max(1),
+                    ((h as f32 * k) as u32).max(1),
+                    WICBitmapInterpolationModeFant,
+                )?;
+                let conv = self.wic.CreateFormatConverter()?;
+                conv.Initialize(
+                    &scaler,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeMedianCut,
+                )?;
+                self.dc.CreateBitmapFromWicBitmap(&conv, None)
+            })()
+            .ok()
+        }
+    }
+
     /// Converts a 32-bit bitmap with alpha (as the shell gives app icons) into a GPU
     /// bitmap and deletes the bitmap handle.
     pub fn hbitmap_bitmap(
