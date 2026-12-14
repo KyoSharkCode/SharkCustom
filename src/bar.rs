@@ -16,7 +16,9 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, HMONITOR, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, DeleteObject, HMONITOR, HRGN, RGN_OR, SetWindowRgn,
+};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -352,27 +354,53 @@ impl Bar {
 
     fn update_region(&self) {
         let c = self.along() / 2.0;
-        let canon = if self.mode == Mode::Hidden && self.expand <= 0.001 {
-            rect(0.0, c - self.px(40.0), self.px(10.0), c + self.px(40.0))
+        // Canonical rects that make up the clickable area.
+        let mut parts = Vec::with_capacity(3);
+        if self.mode == Mode::Hidden && self.expand <= 0.001 {
+            parts.push(rect(
+                0.0,
+                c - self.px(40.0),
+                self.px(10.0),
+                c + self.px(40.0),
+            ));
         } else {
             let (t, b) = self.span();
             let r = self.radius();
-            let x2 = if self.rise > 0.5 {
-                self.across()
-            } else {
-                self.body()
-            };
-            rect(0.0, (t - r).max(0.0), x2, (b + r).min(self.along()))
-        };
-        let m = self.map(canon);
+            parts.push(rect(
+                0.0,
+                (t - r).max(0.0),
+                self.body(),
+                (b + r).min(self.along()),
+            ));
+            if self.rise > 0.5 {
+                // Risen: the inward curves only exist at both ends, so only those
+                // corners may catch clicks; the rest of the strip belongs to the
+                // window underneath.
+                let (x1, x2) = (self.body(), self.across());
+                parts.push(rect(x1, t, x2, (t + r).min(b)));
+                parts.push(rect(x1, (b - r).max(t), x2, b));
+            }
+        }
         unsafe {
-            let rgn = CreateRectRgn(
-                m.left as i32,
-                m.top as i32,
-                m.right.ceil() as i32,
-                m.bottom.ceil() as i32,
-            );
-            SetWindowRgn(self.hwnd, Some(rgn), true);
+            let mut rgn: Option<HRGN> = None;
+            for p in parts {
+                let m = self.map(p);
+                let part = CreateRectRgn(
+                    m.left as i32,
+                    m.top as i32,
+                    m.right.ceil() as i32,
+                    m.bottom.ceil() as i32,
+                );
+                rgn = Some(match rgn {
+                    None => part,
+                    Some(acc) => {
+                        CombineRgn(Some(acc), Some(acc), Some(part), RGN_OR);
+                        let _ = DeleteObject(part.into());
+                        acc
+                    }
+                });
+            }
+            SetWindowRgn(self.hwnd, rgn, true);
         }
     }
 
