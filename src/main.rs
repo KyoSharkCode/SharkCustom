@@ -1042,6 +1042,14 @@ mod app {
 
         /// Closes the panels unless `fg` (the window in front) is one of them.
         fn close_panels_except(&mut self, fg: HWND) {
+            // The launcher also closes here: its own WM_ACTIVATE can arrive while
+            // the app is busy (e.g. during a bar click) and get lost.
+            if let Some(l) = &mut self.launcher
+                && l.is_open()
+                && l.hwnd != fg
+            {
+                l.hide(&self.gfx);
+            }
             if self
                 .panel
                 .as_ref()
@@ -2649,6 +2657,14 @@ mod app {
                     }
                 }
                 let res = with_app(|a| (a.on_bar(hwnd, |b, c| b.click(x, y, c)), a.taskbar_hidden));
+                if !matches!(res, Some((Some(Click::Menu(..)), _))) {
+                    // Any other click on the bar means "somewhere else" for the launcher.
+                    with_app(|a| {
+                        if let Some(l) = &mut a.launcher {
+                            l.hide(&a.gfx);
+                        }
+                    });
+                }
                 if let Some((Some(Click::Clock(left, bottom)), _)) = res {
                     let scale =
                         with_app(|a| a.bar_index(hwnd).map(|i| monitor_scale(a.bars[i].monitor)))
