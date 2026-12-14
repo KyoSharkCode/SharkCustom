@@ -2641,6 +2641,14 @@ mod app {
                     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
                 }
             }
+            WM_TIMER if wp.0 == crate::dashpanel::REVEAL_TIMER => {
+                with_app(|a| {
+                    if let Some(d) = &mut a.dash {
+                        d.reveal_step(&a.gfx);
+                    }
+                });
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == crate::dashpanel::HOVER_TIMER => {
                 with_app(|a| {
                     if a.dash

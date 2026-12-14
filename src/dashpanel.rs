@@ -24,6 +24,60 @@ const COL3: f32 = 352.0;
 pub const HOVER_TIMER: usize = 1;
 const HOVER_CHECK_MS: u32 = 150;
 
+/// Timer on the panel window for the fade from placeholders to content.
+pub const REVEAL_TIMER: usize = 2;
+const REVEAL: std::time::Duration = std::time::Duration::from_millis(260);
+
+/// Grey placeholders where the content goes, in panel units: (left, top, right,
+/// bottom, radius). The island draws them while it grows; the panel fades from
+/// them to the real content.
+fn skeleton() -> Vec<(f32, f32, f32, f32, f32)> {
+    let mut v = vec![
+        // Clock column.
+        (PAD, PAD + 6.0, PAD + 130.0, PAD + 50.0, 8.0),
+        (PAD, PAD + 64.0, PAD + 120.0, PAD + 74.0, 5.0),
+        (PAD, PAD + 92.0, PAD + 150.0, PAD + 100.0, 4.0),
+        // Music column.
+        (COL3, PAD, W - PAD, PAD + 78.0, 10.0),
+        (COL3, PAD + 86.0, COL3 + 100.0, PAD + 96.0, 5.0),
+        (COL3, PAD + 102.0, COL3 + 80.0, PAD + 110.0, 4.0),
+        (COL3, PAD + 122.0, W - PAD, PAD + 126.0, 2.0),
+    ];
+    let row_h = (H - PAD * 2.0) / 4.0;
+    for i in 0..4 {
+        let y = PAD + i as f32 * row_h;
+        v.push((COL2, y + 4.0, COL2 + 56.0, y + 12.0, 4.0));
+        v.push((COL3 - 50.0, y + 4.0, COL3 - 16.0, y + 12.0, 4.0));
+        v.push((COL2, y + 22.0, COL3 - 16.0, y + 26.0, 2.0));
+    }
+    let bw = (W - PAD - COL3) / 3.0;
+    let cy = H - PAD - 13.0;
+    for i in 0..3 {
+        let cx = COL3 + bw * (i as f32 + 0.5);
+        v.push((cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0, 8.0));
+    }
+    v
+}
+
+/// Draws the placeholders. `sx`, `sy`: pixels per panel unit.
+pub fn draw_skeleton(dc: &ID2D1DeviceContext, gfx: &Gfx, sx: f32, sy: f32, alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let Ok(b) = gfx.brush(color(1.0, 1.0, 1.0, 0.07 * alpha.min(1.0))) else {
+        return;
+    };
+    for (l, t, r, bo, rad) in skeleton() {
+        let k = sx.min(sy);
+        unsafe {
+            dc.FillRoundedRectangle(&rrect(rect(l * sx, t * sy, r * sx, bo * sy), rad * k), &b);
+        }
+    }
+}
+
+/// Panel size in panel units, for the island that grows into it.
+pub const PANEL_UNITS: (f32, f32) = (W, H);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Previous,
@@ -43,6 +97,8 @@ pub struct DashPanel {
     /// Opened from the island by the mouse: closes when the mouse leaves, never
     /// takes the keyboard focus.
     pub hover_mode: bool,
+    /// Fading from the placeholders to the content (opened from the island).
+    reveal: Option<std::time::Instant>,
 }
 
 const DAYS: [&str; 7] = [
@@ -86,6 +142,7 @@ impl DashPanel {
             hits: Vec::new(),
             hover: None,
             hover_mode: false,
+            reveal: None,
         }
     }
 
@@ -140,8 +197,10 @@ impl DashPanel {
             }
         }
         self.hover = None;
+        self.reveal = Some(std::time::Instant::now());
         self.draw(gfx);
         unsafe {
+            SetTimer(Some(self.hwnd), REVEAL_TIMER, 15, None);
             if hover_mode {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 SetTimer(Some(self.hwnd), HOVER_TIMER, HOVER_CHECK_MS, None);
@@ -170,7 +229,9 @@ impl DashPanel {
     pub fn close(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), HOVER_TIMER);
+            let _ = KillTimer(Some(self.hwnd), REVEAL_TIMER);
         }
+        self.reveal = None;
         if self.surface.take().is_some() {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -222,10 +283,29 @@ impl DashPanel {
         }
     }
 
+    /// One frame of the fade from placeholders to content.
+    pub fn reveal_step(&mut self, gfx: &Gfx) {
+        if self.reveal.is_some_and(|s| s.elapsed() >= REVEAL) {
+            self.reveal = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), REVEAL_TIMER);
+            }
+        }
+        self.draw(gfx);
+    }
+
     fn draw(&mut self, gfx: &Gfx) {
         if !self.is_open() {
             return;
         }
+        // Content opacity: fades in over the placeholders after opening.
+        let k = self
+            .reveal
+            .map(|s| {
+                let t = (s.elapsed().as_secs_f32() / REVEAL.as_secs_f32()).min(1.0);
+                1.0 - (1.0 - t).powi(3)
+            })
+            .unwrap_or(1.0);
         let p = |v: f32| (v * self.scale).round();
         let (wf, hf) = (p(W), p(H));
         // Music column geometry and buttons.
@@ -262,13 +342,13 @@ impl DashPanel {
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
-                let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
-                let soft = gfx.brush(color(0.663, 0.686, 0.741, 1.0))?;
-                let faint = gfx.brush(color(0.663, 0.686, 0.741, 0.75))?;
-                let accent = gfx.brush(color(0.486, 0.776, 0.996, 1.0))?;
-                let track_b = gfx.brush(color(1.0, 1.0, 1.0, 0.10))?;
-                let well = gfx.brush(color(1.0, 1.0, 1.0, 0.05))?;
-                let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.08))?;
+                let fg = gfx.brush(color(0.914, 0.922, 0.945, k))?;
+                let soft = gfx.brush(color(0.663, 0.686, 0.741, k))?;
+                let faint = gfx.brush(color(0.663, 0.686, 0.741, 0.75 * k))?;
+                let accent = gfx.brush(color(0.486, 0.776, 0.996, k))?;
+                let track_b = gfx.brush(color(1.0, 1.0, 1.0, 0.10 * k))?;
+                let well = gfx.brush(color(1.0, 1.0, 1.0, 0.05 * k))?;
+                let hov = gfx.brush(color(1.0, 1.0, 1.0, 0.08 * k))?;
                 let big = gfx.text_format(p(44.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let ampm = gfx.text_format(p(14.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
                 let text = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -306,7 +386,8 @@ impl DashPanel {
                     unsafe {
                         let r = rect(p(x0), p(y), p(x1), p(y) + p(4.0));
                         dc.FillRoundedRectangle(&rrect(r, p(2.0)), &track_b);
-                        let f = frac.clamp(0.0, 1.0);
+                        // Bars grow from empty while the content fades in.
+                        let f = frac.clamp(0.0, 1.0) * k;
                         if f > 0.0 {
                             let fr = rect(r.left, r.top, r.left + (r.right - r.left) * f, r.bottom);
                             dc.FillRoundedRectangle(&rrect(fr, p(2.0)), &accent);
@@ -326,6 +407,9 @@ impl DashPanel {
                         1.0,
                         None,
                     );
+                }
+                if k < 1.0 {
+                    draw_skeleton(dc, gfx, self.scale, self.scale, 1.0 - k);
                 }
                 // Clock column.
                 let time_r = rect(p(PAD), p(PAD), p(COL2 - 12.0), p(PAD + 56.0));
@@ -421,7 +505,7 @@ impl DashPanel {
                             dc.DrawBitmap(
                                 bmp,
                                 Some(&rect(x, y, x + dw, y + dh)),
-                                1.0,
+                                k,
                                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                                 None,
                                 None,

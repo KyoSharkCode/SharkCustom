@@ -410,7 +410,13 @@ impl Island {
         let h12 = crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed);
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
-                let bg = gfx.brush(color(0.043, 0.047, 0.063, 1.0))?;
+                // Growing into the dashboard: take its colour.
+                let growing = self.expanding || self.expanded;
+                let bg = if growing {
+                    gfx.brush(color(0.071, 0.078, 0.102, 0.98))?
+                } else {
+                    gfx.brush(color(0.043, 0.047, 0.063, 1.0))?
+                };
                 let fg = gfx.brush(color(0.914, 0.922, 0.945, 1.0))?;
                 let soft = gfx.brush(color(0.663, 0.686, 0.741, 1.0))?;
                 let accent = gfx.brush(color(0.486, 0.776, 0.996, 1.0))?;
@@ -428,7 +434,14 @@ impl Island {
                     };
                     dc.FillRoundedRectangle(&rrect(body, radius), &bg);
                 }
-                if animating {
+                if animating || growing {
+                    if growing {
+                        // Placeholders of the dashboard's content appear as it grows.
+                        let (uw, uh) = crate::dashpanel::PANEL_UNITS;
+                        let grown = (w / self.to.2.max(1.0)).min(h / self.to.3.max(1.0));
+                        let alpha = ((grown - 0.55) / 0.45).clamp(0.0, 1.0);
+                        crate::dashpanel::draw_skeleton(dc, gfx, w / uw, h / uh, alpha);
+                    }
                     return Ok(());
                 }
                 let draw = |s: &str,

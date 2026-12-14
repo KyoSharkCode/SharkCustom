@@ -19,6 +19,8 @@ pub struct Track {
     pub duration: f64,
     /// Cover image file (PNG/JPEG), read when the song changes.
     pub cover: Option<Arc<Vec<u8>>>,
+    /// Times the cover was read for this song (it may arrive after the title).
+    pub cover_tries: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +80,8 @@ fn now_ticks() -> i64 {
     (((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64) as i64
 }
 
+const COVER_TRIES: u8 = 6;
+
 fn read_cover(props: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<Vec<u8>> {
     let thumb = props.Thumbnail().ok()?;
     let stream = thumb.OpenReadAsync().ok()?.get().ok()?;
@@ -124,10 +128,14 @@ fn read(
     }
     // Same song: keep the cover we already read.
     let same = previous.is_some_and(|p| p.title == title && p.artist == artist);
-    let cover = if same {
-        previous.and_then(|p| p.cover.clone())
-    } else {
-        read_cover(&props).map(Arc::new)
+    // Some players (browsers, Spotify) announce the song first and its cover a moment
+    // later: while the same song has no cover, try again, a few times at most.
+    let (cover, cover_tries) = match previous {
+        Some(p) if same && (p.cover.is_some() || p.cover_tries >= COVER_TRIES) => {
+            (p.cover.clone(), p.cover_tries)
+        }
+        Some(p) if same => (read_cover(&props).map(Arc::new), p.cover_tries + 1),
+        _ => (read_cover(&props).map(Arc::new), 1),
     };
     Some(Track {
         title,
@@ -136,6 +144,7 @@ fn read(
         position,
         duration,
         cover,
+        cover_tries,
     })
 }
 
