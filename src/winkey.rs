@@ -5,7 +5,8 @@
 //! a harmless unassigned key in between, which tells Windows it was a combination
 //! (so Start stays closed), and ask the main window to open the launcher.
 //! Combinations like Win+E or Win+Shift+S keep working as usual. The hook is removed
-//! while a game is in full screen.
+//! while a game is in full screen. It runs on its own thread so it never waits for
+//! the main thread.
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::Win32::Foundation::*;
@@ -13,7 +14,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-static HOOK: AtomicIsize = AtomicIsize::new(0);
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static MESSAGE: AtomicIsize = AtomicIsize::new(0);
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
@@ -22,27 +22,49 @@ static OTHER_KEY: AtomicBool = AtomicBool::new(false);
 /// Unassigned virtual key used to "mask" the Windows key.
 const MASK_KEY: u16 = 0xE8;
 
+/// Thread that owns the hook (0 = not installed).
+static THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Installs the hook (if not installed). `msg` is posted to `target` on a lone Win press.
+///
+/// The hook lives on its own small thread with its own message loop, so it always
+/// answers at once even while the main thread is busy (building bars, loading
+/// icons). Windows lets the key through to Start when a hook answers late, and
+/// may drop a hook that keeps doing so.
 pub fn enable(target: HWND, msg: u32) {
     TARGET.store(target.0 as isize, Ordering::Relaxed);
     MESSAGE.store(msg as isize, Ordering::Relaxed);
-    if HOOK.load(Ordering::Relaxed) != 0 {
+    if THREAD.load(Ordering::Relaxed) != 0 {
         return;
     }
-    unsafe {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
-        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(hinst.into()), 0) {
-            Ok(h) => HOOK.store(h.0 as isize, Ordering::Relaxed),
-            Err(e) => crate::log!("No pude vigilar la tecla Windows: {e}"),
+        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(hinst.into()), 0) {
+            Ok(h) => h,
+            Err(e) => {
+                crate::log!("No pude vigilar la tecla Windows: {e}");
+                let _ = tx.send(0);
+                return;
+            }
+        };
+        let _ = tx.send(windows::Win32::System::Threading::GetCurrentThreadId());
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = DispatchMessageW(&m);
         }
+        let _ = UnhookWindowsHookEx(hook);
+    });
+    if let Ok(id) = rx.recv() {
+        THREAD.store(id, Ordering::Relaxed);
     }
 }
 
 pub fn disable() {
-    let h = HOOK.swap(0, Ordering::Relaxed);
-    if h != 0 {
+    let id = THREAD.swap(0, Ordering::Relaxed);
+    if id != 0 {
         unsafe {
-            let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
+            let _ = PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0));
         }
     }
     WIN_DOWN.store(false, Ordering::Relaxed);
