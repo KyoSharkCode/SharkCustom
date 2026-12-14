@@ -6,6 +6,7 @@ mod gamemode;
 mod layout;
 mod log;
 mod search;
+mod settingsmodel;
 mod traydata;
 
 #[cfg(windows)]
@@ -40,6 +41,8 @@ mod netpanel;
 mod pill;
 #[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod settings;
 #[cfg(windows)]
 mod sysinfo;
 #[cfg(windows)]
@@ -143,6 +146,7 @@ mod app {
     const CMD_AUTOSTART: i32 = 6;
     const CMD_TASKBAR: i32 = 7;
     const CMD_EXIT: i32 = 9;
+    const CMD_SETTINGS: i32 = 10;
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static SHELLHOOK_MSG: AtomicIsize = AtomicIsize::new(0);
@@ -176,6 +180,7 @@ mod app {
         media: Option<crate::media::Media>,
         /// The dashboard being opened from the island was asked by the mouse (not a click).
         island_hover: bool,
+        settings: Option<crate::settings::Settings>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -254,6 +259,7 @@ mod app {
         register_class(w!("SharkCustomRed"), Some(net_panel_proc));
         register_class(w!("SharkCustomHora"), Some(dash_proc));
         register_class(w!("SharkCustomIsla"), Some(island_proc));
+        register_class(w!("SharkCustomAjustes"), Some(settings_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -321,6 +327,7 @@ mod app {
             sampler: None,
             media: Some(crate::media::Media::start(main, WM_APP_MEDIA)),
             island_hover: false,
+            settings: None,
             fullscreen: std::collections::HashSet::new(),
             reserves: Vec::new(),
             detector,
@@ -440,26 +447,199 @@ mod app {
             }
         }
 
+        /// The monitors as the settings app shows them, with the bar each one gets.
+        fn monitor_views(&self) -> Vec<crate::settings::MonView> {
+            let infos: Vec<layout::MonInfo> =
+                monitors::list().into_iter().map(|m| m.info).collect();
+            let resolved = resolve_layout(&self.cfg, &infos);
+            infos
+                .into_iter()
+                .zip(resolved)
+                .map(|(i, (mode, edge))| crate::settings::MonView {
+                    name: i.name,
+                    rect: i.rect,
+                    primary: i.primary,
+                    tablet: i.tablet,
+                    mode: layout::mode_name(mode),
+                    edge: layout::edge_name(edge),
+                })
+                .collect()
+        }
+
+        fn open_settings(&mut self) {
+            if let Some(s) = &self.settings {
+                unsafe {
+                    let _ = ShowWindow(s.hwnd, SW_RESTORE);
+                    crate::launcher::take_focus(s.hwnd);
+                }
+                return;
+            }
+            let primary = monitors::list()
+                .into_iter()
+                .find(|m| m.info.primary)
+                .map(|m| m.handle);
+            let Some(primary) = primary else { return };
+            let scale = crate::winutil::monitor_scale(primary);
+            let (_, work) = crate::winutil::monitor_rects(primary);
+            let (w, h) = crate::settings::Settings::size(scale);
+            let x = work.left + ((work.right - work.left) - w).max(0) / 2;
+            let y = work.top + ((work.bottom - work.top) - h).max(0) / 2;
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                    w!("SharkCustomAjustes"),
+                    w!("Ajustes de SharkCustom"),
+                    WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
+                    x,
+                    y,
+                    w,
+                    h,
+                    None,
+                    None,
+                    GetModuleHandleW(None).ok().map(|h| h.into()),
+                    None,
+                )
+            };
+            let Ok(hwnd) = hwnd else {
+                crate::log!("No pude abrir la ventana de ajustes");
+                return;
+            };
+            unsafe {
+                // Windows 11 rounds the corners of the window.
+                let pref: i32 = 2;
+                let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                    hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &pref as *const i32 as *const _,
+                    4,
+                );
+            }
+            let mut s = crate::settings::Settings::new(hwnd, scale);
+            s.update(&self.gfx, &self.cfg, self.monitor_views());
+            s.show(&self.gfx);
+            self.settings = Some(s);
+        }
+
+        fn close_settings(&mut self) {
+            if let Some(s) = self.settings.take() {
+                unsafe {
+                    let _ = DestroyWindow(s.hwnd);
+                }
+            }
+        }
+
+        /// Shows the reloaded configuration in the settings window, if it is open.
+        fn refresh_settings(&mut self) {
+            if self.settings.is_none() {
+                return;
+            }
+            let mons = self.monitor_views();
+            if let Some(s) = &mut self.settings {
+                s.update(&self.gfx, &self.cfg, mons);
+            }
+        }
+
+        /// Writes one setting and applies it.
+        fn save_setting(&mut self, table: &[&str], key: &str, value: &crate::config::Value) {
+            match config::save_value(table, key, value) {
+                Ok(()) => {
+                    self.reload();
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, "Cambios aplicados", false);
+                    }
+                }
+                Err(e) => {
+                    crate::log!("No pude guardar el ajuste {key}: {e}");
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, &format!("No pude guardar: {e}"), true);
+                    }
+                }
+            }
+        }
+
+        fn settings_act(&mut self, act: crate::settings::Act) {
+            use crate::config::Value;
+            use crate::settings::Act as S;
+            match act {
+                S::Close => self.close_settings(),
+                S::Minimize => {
+                    if let Some(s) = &self.settings {
+                        unsafe {
+                            let _ = ShowWindowAsync(s.hwnd, SW_MINIMIZE);
+                        }
+                    }
+                }
+                S::Section(i) => {
+                    if let Some(s) = &mut self.settings {
+                        s.select_section(&self.gfx, i);
+                    }
+                }
+                S::Monitor(i) => {
+                    if let Some(s) = &mut self.settings {
+                        s.select_monitor(&self.gfx, i);
+                    }
+                }
+                S::Set(k, v) => self.save_setting(&[k.table], k.key, &v),
+                S::Slider { .. } => {}
+                S::ChipRemove(k, i) => {
+                    let mut list = crate::settingsmodel::read_list(&self.cfg, k);
+                    if i < list.len() {
+                        list.remove(i);
+                        self.save_setting(&[k.table], k.key, &Value::List(list));
+                    }
+                }
+                S::ChipAdd(..) | S::Restore => {}
+                S::Autostart => {
+                    crate::autostart::set(!crate::autostart::is_enabled());
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, "Cambios aplicados", false);
+                    }
+                }
+                S::MonSet(field, value) => {
+                    let Some(name) = self
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.selected_monitor())
+                        .map(|m| m.name.clone())
+                    else {
+                        return;
+                    };
+                    self.save_setting(&["monitores", &name], field, &Value::Str(value.to_string()));
+                }
+                S::OpenFolder => shell_open(&config::data_dir().to_string_lossy()),
+            }
+        }
+
+        fn add_chip(&mut self, k: crate::settingsmodel::Key, entry: String) {
+            let mut list = crate::settingsmodel::read_list(&self.cfg, k);
+            if !list.iter().any(|e| e.eq_ignore_ascii_case(&entry)) {
+                list.push(entry);
+                self.save_setting(&[k.table], k.key, &crate::config::Value::List(list));
+            }
+        }
+
+        fn restore_settings(&mut self) {
+            match config::restore_defaults() {
+                Ok(()) => {
+                    self.reload();
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, "Valores de fábrica restaurados", false);
+                    }
+                }
+                Err(e) => {
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, &format!("No pude restaurar: {e}"), true);
+                    }
+                }
+            }
+        }
+
         /// (Re)creates one bar per monitor, the pill and the reserved screen strips.
         fn build(&mut self) {
             self.teardown();
             let mons = monitors::list();
             let infos: Vec<layout::MonInfo> = mons.iter().map(|m| m.info.clone()).collect();
-            let main_edge = layout::parse_edge(&self.cfg.barra.posicion).unwrap_or(Edge::Left);
-            let auto = layout::auto_layout(&infos, main_edge);
-            for (m, (mut mode, mut edge)) in mons.iter().zip(auto) {
-                if let Some(o) = self.cfg.monitores.get(&m.info.name) {
-                    mode = o
-                        .modo
-                        .as_deref()
-                        .and_then(layout::parse_mode)
-                        .unwrap_or(mode);
-                    edge = o
-                        .posicion
-                        .as_deref()
-                        .and_then(layout::parse_edge)
-                        .unwrap_or(edge);
-                }
+            for (m, (mode, edge)) in mons.iter().zip(resolve_layout(&self.cfg, &infos)) {
                 let (l, t, r, b) = m.info.rect;
                 crate::log!(
                     "Monitor {}: {}x{} en ({}, {}){}{} -> barra {} en {}",
@@ -1164,6 +1344,7 @@ mod app {
             self.build();
             self.evaluate(true);
             self.update_winkey();
+            self.refresh_settings();
             crate::log!("Configuración recargada");
         }
 
@@ -1441,7 +1622,11 @@ mod app {
                     if let Some(l) = &mut self.launcher {
                         l.remember(&id, &name);
                     }
-                    launcher::launch(&id);
+                    if id == launcher::SETTINGS_ID {
+                        self.open_settings();
+                    } else {
+                        launcher::launch(&id);
+                    }
                 }
                 Act::Lock => unsafe {
                     let _ = windows::Win32::System::Shutdown::LockWorkStation();
@@ -1459,6 +1644,7 @@ mod app {
             let dir = config::data_dir();
             match cmd {
                 CMD_RELOAD => self.reload(),
+                CMD_SETTINGS => self.open_settings(),
                 CMD_EDIT => open_with_notepad(&config::config_path().to_string_lossy()),
                 CMD_LOG => open_with_notepad(&dir.join("registro.log").to_string_lossy()),
                 CMD_FOLDER => shell_open(&dir.to_string_lossy()),
@@ -1671,6 +1857,161 @@ mod app {
         }
     }
 
+    /// Bar mode and edge of each monitor: automatic choice, then the user's overrides.
+    fn resolve_layout(cfg: &Config, infos: &[layout::MonInfo]) -> Vec<(Mode, Edge)> {
+        let main_edge = layout::parse_edge(&cfg.barra.posicion).unwrap_or(Edge::Left);
+        layout::auto_layout(infos, main_edge)
+            .into_iter()
+            .zip(infos)
+            .map(|((mode, edge), m)| match cfg.monitores.get(&m.name) {
+                Some(o) => (
+                    o.modo
+                        .as_deref()
+                        .and_then(layout::parse_mode)
+                        .unwrap_or(mode),
+                    o.posicion
+                        .as_deref()
+                        .and_then(layout::parse_edge)
+                        .unwrap_or(edge),
+                ),
+                None => (mode, edge),
+            })
+            .collect()
+    }
+
+    unsafe extern "system" fn settings_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+        };
+        match msg {
+            WM_NCHITTEST => {
+                let mut pt = POINT {
+                    x: (lp.0 & 0xffff) as i16 as i32,
+                    y: ((lp.0 >> 16) & 0xffff) as i16 as i32,
+                };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                let caption = with_app(|a| {
+                    a.settings
+                        .as_ref()
+                        .is_some_and(|s| s.is_caption(pt.x, pt.y))
+                })
+                .unwrap_or(false);
+                LRESULT(if caption { HTCAPTION } else { HTCLIENT } as isize)
+            }
+            WM_CLOSE => {
+                with_app(|a| a.close_settings());
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == 0x1B => {
+                with_app(|a| a.close_settings());
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = lparam_point(lp.0);
+                let drag = with_app(|a| match &mut a.settings {
+                    Some(s) => s.mouse_down(&a.gfx, x, y),
+                    None => false,
+                })
+                .unwrap_or(false);
+                if drag {
+                    unsafe {
+                        SetCapture(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let act = with_app(|a| {
+                    let s = a.settings.as_mut()?;
+                    if s.dragging() {
+                        s.end_drag()
+                    } else {
+                        s.hit(x, y)
+                    }
+                })
+                .flatten();
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                // The file picker and the question run their own message loop: they
+                // must run outside `with_app`, or every other window would stop
+                // answering while they are open.
+                use crate::settings::Act as S;
+                match act {
+                    Some(S::ChipAdd(k, add)) => {
+                        if let Some(entry) = crate::settings::pick_file(hwnd, add) {
+                            with_app(|a| a.add_chip(k, entry));
+                        }
+                    }
+                    Some(S::Restore) => {
+                        let yes = unsafe {
+                            MessageBoxW(
+                                Some(hwnd),
+                                w!(
+                                    "¿Seguro que quieres volver a los valores de fábrica? Se perderán todos tus ajustes."
+                                ),
+                                w!("SharkCustom"),
+                                MB_YESNO | MB_ICONQUESTION,
+                            )
+                        } == IDYES;
+                        if yes {
+                            with_app(|a| a.restore_settings());
+                        }
+                    }
+                    Some(act) => {
+                        with_app(|a| a.settings_act(act));
+                    }
+                    None => {}
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut t);
+                }
+                with_app(|a| {
+                    if let Some(s) = &mut a.settings {
+                        s.mouse_move(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                with_app(|a| {
+                    if let Some(s) = &mut a.settings {
+                        s.mouse_leave(&a.gfx);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+                with_app(|a| {
+                    if let Some(s) = &mut a.settings {
+                        s.wheel(&a.gfx, delta);
+                    }
+                });
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
     fn show_menu(owner: HWND, x: i32, y: i32, taskbar_hidden: bool) -> i32 {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
@@ -1679,6 +2020,8 @@ mod app {
             let item = |id: i32, text: PCWSTR, flags: MENU_ITEM_FLAGS| {
                 let _ = AppendMenuW(menu, MF_STRING | flags, id as usize, text);
             };
+            item(CMD_SETTINGS, w!("Ajustes"), MF_STRING);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             item(CMD_RELOAD, w!("Recargar configuración"), MF_STRING);
             item(CMD_EDIT, w!("Editar configuración"), MF_STRING);
             item(CMD_FOLDER, w!("Abrir carpeta de SharkCustom"), MF_STRING);

@@ -27,7 +27,8 @@ No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo)
 - `island.rs`: isla arriba en el centro (estilo notch); se anima solo al cambiar de estado (temporizador de 15 ms únicamente durante la animación). `media.rs` sigue la música por eventos de Windows (sin sondeo salvo el progreso con el panel abierto).
 - `dashpanel.rs`: panel de la hora (reloj, uso del PC, música). `sysinfo.rs`: CPU (`GetSystemTimes`), RAM y GPU/temperatura con `nvml.dll` cargada solo con el panel abierto. `media.rs`: música con `GlobalSystemMediaTransportControlsSessionManager` (WinRT) en un hilo propio, solo con el panel abierto.
 - `apps.rs`: apps fijadas, iconos, ventanas abiertas. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.
-- `config.rs`: configuración TOML con valores por defecto comentados.
+- `config.rs`: configuración TOML con valores por defecto comentados; `save_value` edita una clave con `toml_edit` sin perder comentarios.
+- `settings.rs`: app de ajustes (ventana normal, solo existe abierta; cada cambio guarda y recarga). `settingsmodel.rs`: secciones y filas, y qué clave lee/escribe cada una (lógica pura, con tests).
 
 ## Comprobar
 

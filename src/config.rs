@@ -346,6 +346,73 @@ ocultar_en_captura_con_obs = true   # con OBS abierto, SharkCustom no sale en la
 # posicion = "derecha"     # "izquierda", "derecha" o "abajo"
 "##;
 
+/// A value written by the settings app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    List(Vec<String>),
+}
+
+/// Sets `table.key` (`table` may be nested, e.g. `["monitores", "\\.\DISPLAY1"]`) in the
+/// TOML text, keeping the user's comments and layout. Returns the new text.
+pub fn edit_text(text: &str, table: &[&str], key: &str, value: &Value) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table, value as v};
+    let mut doc: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let mut t: &mut Table = doc.as_table_mut();
+    for name in table {
+        if !t.contains_key(name) {
+            let mut nt = Table::new();
+            nt.set_implicit(true);
+            t.insert(name, Item::Table(nt));
+        }
+        t = t[name]
+            .as_table_mut()
+            .ok_or_else(|| format!("«{name}» no es una sección"))?;
+    }
+    let mut new = match value {
+        Value::Bool(b) => v(*b),
+        Value::Int(i) => v(*i),
+        Value::Str(s) => v(s.as_str()),
+        Value::List(l) => {
+            let mut a = toml_edit::Array::new();
+            for s in l {
+                a.push(s.as_str());
+            }
+            v(a)
+        }
+    };
+    // Keep the comment written after the old value on the same line.
+    if let (Some(old), Some(nv)) = (t.get(key).and_then(|i| i.as_value()), new.as_value_mut()) {
+        let suffix = old.decor().suffix().cloned();
+        let prefix = old.decor().prefix().cloned();
+        if let Some(sx) = suffix {
+            nv.decor_mut().set_suffix(sx);
+        }
+        if let Some(px) = prefix {
+            nv.decor_mut().set_prefix(px);
+        }
+    }
+    t.insert(key, new);
+    Ok(doc.to_string())
+}
+
+/// Writes one setting to config.toml (creating the file if needed).
+pub fn save_value(table: &[&str], key: &str, value: &Value) -> Result<(), String> {
+    let path = config_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_FILE.to_string());
+    let new = edit_text(&text, table, key, value)?;
+    // Never write a file we could not read back.
+    toml::from_str::<Config>(&new).map_err(|e| format!("{e}"))?;
+    std::fs::write(&path, new).map_err(|e| format!("{e}"))
+}
+
+/// Puts back the original config.toml.
+pub fn restore_defaults() -> Result<(), String> {
+    std::fs::write(config_path(), DEFAULT_FILE).map_err(|e| format!("{e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +467,49 @@ mod tests {
         assert_eq!(clock_text(12, 0, true), "12:00 p. m.");
         assert_eq!(clock_text(23, 41, true), "11:41 p. m.");
         assert_eq!(clock_text(9, 7, false), "09:07");
+    }
+
+    #[test]
+    fn editing_keeps_comments() {
+        let t = edit_text(DEFAULT_FILE, &["apariencia"], "opacidad", &Value::Int(90)).unwrap();
+        assert!(t.contains("opacidad = 90              # de 40"));
+        assert!(t.contains("# Configuración de SharkCustom"));
+        let c: Config = toml::from_str(&t).unwrap();
+        assert_eq!(c.apariencia.opacidad, 90);
+        let t = edit_text(&t, &["barra"], "posicion", &Value::Str("abajo".into())).unwrap();
+        let t = edit_text(&t, &["isla"], "mostrar", &Value::Bool(false)).unwrap();
+        let t = edit_text(
+            &t,
+            &["modo_juego"],
+            "juegos",
+            &Value::List(vec!["vrchat.exe".into()]),
+        )
+        .unwrap();
+        let c: Config = toml::from_str(&t).unwrap();
+        assert_eq!(c.barra.posicion, "abajo");
+        assert!(!c.isla.mostrar);
+        assert_eq!(c.modo_juego.juegos, vec!["vrchat.exe"]);
+    }
+
+    #[test]
+    fn editing_adds_monitor_sections() {
+        let name = "\\\\.\\DISPLAY2";
+        let t = edit_text(
+            DEFAULT_FILE,
+            &["monitores", name],
+            "modo",
+            &Value::Str("oculta".into()),
+        )
+        .unwrap();
+        let t = edit_text(
+            &t,
+            &["monitores", name],
+            "posicion",
+            &Value::Str("derecha".into()),
+        )
+        .unwrap();
+        let c: Config = toml::from_str(&t).unwrap();
+        assert_eq!(c.monitores[name].modo.as_deref(), Some("oculta"));
+        assert_eq!(c.monitores[name].posicion.as_deref(), Some("derecha"));
     }
 }

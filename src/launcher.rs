@@ -35,6 +35,9 @@ const MAX_RESULTS: usize = 7;
 const REFRESH: Duration = Duration::from_secs(600);
 const MAX_RECENTS: usize = 6;
 
+/// Launcher entry that opens SharkCustom's own settings.
+pub const SETTINGS_ID: &str = "sharkcustom:ajustes";
+
 #[derive(Clone)]
 pub struct Entry {
     pub name: String,
@@ -249,7 +252,11 @@ impl Launcher {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             }
-            let apps = enumerate_apps();
+            let mut apps = enumerate_apps();
+            apps.push(Entry {
+                name: "Ajustes de SharkCustom".into(),
+                id: SETTINGS_ID.into(),
+            });
             let n = apps.len();
             if let Ok(mut g) = index.lock() {
                 *g = Some(apps);
