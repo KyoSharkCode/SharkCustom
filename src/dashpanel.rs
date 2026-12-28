@@ -168,6 +168,7 @@ impl DashPanel {
     }
 
     /// Opens with its top-left corner at (x, y). `hover_mode`: see the field.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_at(
         &mut self,
         gfx: &Gfx,
@@ -176,6 +177,7 @@ impl DashPanel {
         y: i32,
         scale: f32,
         hover_mode: bool,
+        from: (i32, i32),
     ) {
         self.scale = scale;
         self.usage = usage;
@@ -185,7 +187,10 @@ impl DashPanel {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
         match gfx.surface(self.hwnd, w as u32, h as u32) {
-            Ok(s) => self.surface = Some(s),
+            Ok(s) => {
+                gfx.grow_in(&s, self.hwnd, from);
+                self.surface = Some(s);
+            }
             Err(e) => {
                 crate::log!("No pude crear el panel de la hora: {e}");
                 return;
@@ -221,16 +226,15 @@ impl DashPanel {
         p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
     }
 
-    pub fn close(&mut self) {
+    /// Closes, shrinking back into the screen point `to` (the island).
+    pub fn close(&mut self, gfx: &Gfx, to: (i32, i32)) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), HOVER_TIMER);
             let _ = KillTimer(Some(self.hwnd), REVEAL_TIMER);
         }
         self.reveal = None;
-        if self.surface.take().is_some() {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
+        if let Some(s) = self.surface.take() {
+            gfx.retire_into(self.hwnd, s, to);
         }
         self.hits.clear();
         self.hover = None;
