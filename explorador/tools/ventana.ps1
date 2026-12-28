@@ -79,7 +79,11 @@ $p.Refresh(); $b = $p.TotalProcessorTime.TotalMilliseconds
 Check (($b - $a) -lt 200) "en reposo no trabaja"
 
 # The switch: Ajustes, and then SharkFiles in its last row.
-function Reg-State { (& reg query "HKCU\Software\Classes" /s 2>$null | Out-String) -replace "\r", "" }
+# Windows keeps notes of its own under Classes, so only the keys we touch count.
+function Reg-State {
+  $k = "Classes\Directory", "Classes\Drive", "Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "KyoSumiVT"
+  ($k | ForEach-Object { "== $_"; & reg query "HKCU\Software\$_" /s 2>&1 | ForEach-Object { "$_" } }) -join "`n"
+}
 $before = Reg-State
 $copy = Join-Path $env:LOCALAPPDATA "KyoSumiVT\SharkFiles\SharkFiles.exe"
 [U]::SetForegroundWindow($h) | Out-Null
@@ -113,7 +117,9 @@ Close-One
 
 $q = Start-Process $Exe -ArgumentList "--predeterminado", "no" -Wait -PassThru
 Check ($q.ExitCode -eq 0) "se puede apagar"
-Check ((Reg-State) -eq $before) "al apagarlo, el registro queda como estaba"
+$after = Reg-State
+if ($after -ne $before) { "Antes:"; $before; "Después:"; $after }
+Check ($after -eq $before) "al apagarlo, el registro queda como estaba"
 Start-Process $dir; Start-Sleep 4
 Check (-not (Open-One)) "las carpetas vuelven al Explorador de Windows"
 Win-E; Shot "28-apagado"
