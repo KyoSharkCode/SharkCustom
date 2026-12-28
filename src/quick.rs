@@ -114,10 +114,7 @@ impl Parser<'_> {
             }
             _ => {
                 let start = self.i;
-                while self
-                    .peek()
-                    .is_some_and(|c| c.is_ascii_digit() || c == b'.')
-                {
+                while self.peek().is_some_and(|c| c.is_ascii_digit() || c == b'.') {
                     self.i += 1;
                 }
                 std::str::from_utf8(&self.s[start..self.i])
@@ -131,34 +128,142 @@ impl Parser<'_> {
 
 /// Windows settings pages the search can open: name, extra words, URI.
 pub const SETTINGS: [(&str, &str, &str); 30] = [
-    ("Volumen y sonido", "audio altavoz micro micrófono", "ms-settings:sound"),
-    ("Pantalla y escala", "monitor resolución brillo hdr", "ms-settings:display"),
-    ("Wi-Fi", "wifi red inalámbrica internet", "ms-settings:network-wifi"),
-    ("Red e Internet", "ethernet cable conexión", "ms-settings:network"),
-    ("Bluetooth y dispositivos", "auriculares mando", "ms-settings:bluetooth"),
-    ("Fondo de escritorio", "fondo pantalla wallpaper", "ms-settings:personalization-background"),
-    ("Colores y modo oscuro", "tema claro oscuro acento", "ms-settings:colors"),
-    ("Notificaciones", "avisos alertas", "ms-settings:notifications"),
-    ("No molestar", "concentración focus", "ms-settings:quiethours"),
-    ("Energía y batería", "suspender apagar pantalla", "ms-settings:powersleep"),
-    ("Almacenamiento", "disco espacio limpiar", "ms-settings:storagesense"),
-    ("Aplicaciones instaladas", "desinstalar programas apps", "ms-settings:appsfeatures"),
-    ("Aplicaciones de inicio", "arranque startup", "ms-settings:startupapps"),
-    ("Aplicaciones predeterminadas", "abrir con navegador", "ms-settings:defaultapps"),
-    ("Windows Update", "actualizar actualizaciones", "ms-settings:windowsupdate"),
-    ("Mouse", "ratón cursor velocidad", "ms-settings:mousetouchpad"),
-    ("Teclado e idioma", "idioma escribir distribución", "ms-settings:regionlanguage"),
-    ("Fecha y hora", "reloj zona horaria", "ms-settings:dateandtime"),
+    (
+        "Volumen y sonido",
+        "audio altavoz micro micrófono",
+        "ms-settings:sound",
+    ),
+    (
+        "Pantalla y escala",
+        "monitor resolución brillo hdr",
+        "ms-settings:display",
+    ),
+    (
+        "Wi-Fi",
+        "wifi red inalámbrica internet",
+        "ms-settings:network-wifi",
+    ),
+    (
+        "Red e Internet",
+        "ethernet cable conexión",
+        "ms-settings:network",
+    ),
+    (
+        "Bluetooth y dispositivos",
+        "auriculares mando",
+        "ms-settings:bluetooth",
+    ),
+    (
+        "Fondo de escritorio",
+        "fondo pantalla wallpaper",
+        "ms-settings:personalization-background",
+    ),
+    (
+        "Colores y modo oscuro",
+        "tema claro oscuro acento",
+        "ms-settings:colors",
+    ),
+    (
+        "Notificaciones",
+        "avisos alertas",
+        "ms-settings:notifications",
+    ),
+    (
+        "No molestar",
+        "concentración focus",
+        "ms-settings:quiethours",
+    ),
+    (
+        "Energía y batería",
+        "suspender apagar pantalla",
+        "ms-settings:powersleep",
+    ),
+    (
+        "Almacenamiento",
+        "disco espacio limpiar",
+        "ms-settings:storagesense",
+    ),
+    (
+        "Aplicaciones instaladas",
+        "desinstalar programas apps",
+        "ms-settings:appsfeatures",
+    ),
+    (
+        "Aplicaciones de inicio",
+        "arranque startup",
+        "ms-settings:startupapps",
+    ),
+    (
+        "Aplicaciones predeterminadas",
+        "abrir con navegador",
+        "ms-settings:defaultapps",
+    ),
+    (
+        "Windows Update",
+        "actualizar actualizaciones",
+        "ms-settings:windowsupdate",
+    ),
+    (
+        "Mouse",
+        "ratón cursor velocidad",
+        "ms-settings:mousetouchpad",
+    ),
+    (
+        "Teclado e idioma",
+        "idioma escribir distribución",
+        "ms-settings:regionlanguage",
+    ),
+    (
+        "Fecha y hora",
+        "reloj zona horaria",
+        "ms-settings:dateandtime",
+    ),
     ("Impresoras", "imprimir escáner", "ms-settings:printers"),
-    ("Juegos y Game Bar", "game mode modo juego xbox", "ms-settings:gaming-gamebar"),
-    ("Gráficos", "gpu tarjeta gráfica rendimiento", "ms-settings:display-advancedgraphics"),
-    ("Privacidad y seguridad", "permisos cámara micrófono", "ms-settings:privacy"),
-    ("Seguridad de Windows", "antivirus defender firewall", "windowsdefender:"),
-    ("Cuentas", "usuario contraseña inicio de sesión", "ms-settings:accounts"),
-    ("Proyectar y varias pantallas", "duplicar extender monitores", "ms-settings:project"),
-    ("Portapapeles", "copiar pegar historial", "ms-settings:clipboard"),
-    ("Capturas y grabación", "captura pantalla recortes", "ms-settings:gaming-gamedvr"),
-    ("Accesibilidad", "lupa contraste narrador", "ms-settings:easeofaccess"),
+    (
+        "Juegos y Game Bar",
+        "game mode modo juego xbox",
+        "ms-settings:gaming-gamebar",
+    ),
+    (
+        "Gráficos",
+        "gpu tarjeta gráfica rendimiento",
+        "ms-settings:display-advancedgraphics",
+    ),
+    (
+        "Privacidad y seguridad",
+        "permisos cámara micrófono",
+        "ms-settings:privacy",
+    ),
+    (
+        "Seguridad de Windows",
+        "antivirus defender firewall",
+        "windowsdefender:",
+    ),
+    (
+        "Cuentas",
+        "usuario contraseña inicio de sesión",
+        "ms-settings:accounts",
+    ),
+    (
+        "Proyectar y varias pantallas",
+        "duplicar extender monitores",
+        "ms-settings:project",
+    ),
+    (
+        "Portapapeles",
+        "copiar pegar historial",
+        "ms-settings:clipboard",
+    ),
+    (
+        "Capturas y grabación",
+        "captura pantalla recortes",
+        "ms-settings:gaming-gamedvr",
+    ),
+    (
+        "Accesibilidad",
+        "lupa contraste narrador",
+        "ms-settings:easeofaccess",
+    ),
     ("Configuración", "ajustes windows", "ms-settings:"),
     ("Panel de control", "control clásico", "control.exe"),
 ];
@@ -300,10 +405,16 @@ mod tests {
             two_lines("Explorador de archivos", 14),
             ("Explorador de".into(), "archivos".into())
         );
-        assert_eq!(two_lines("OBS Studio", 14), ("OBS Studio".into(), "".into()));
+        assert_eq!(
+            two_lines("OBS Studio", 14),
+            ("OBS Studio".into(), "".into())
+        );
         let (a, b) = two_lines("Administrador de tareas de Windows avanzado", 14);
         assert_eq!(a, "Administrador");
         assert!(b.ends_with('…') && b.chars().count() == 14);
-        assert_eq!(spanish_name("File Explorer"), Some("Explorador de archivos"));
+        assert_eq!(
+            spanish_name("File Explorer"),
+            Some("Explorador de archivos")
+        );
     }
 }

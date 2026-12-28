@@ -64,12 +64,15 @@ impl Prefs {
         if name.is_empty() {
             self.nombres.remove(key);
         } else {
-            self.nombres.insert(key.to_string(), name.chars().take(40).collect());
+            self.nombres
+                .insert(key.to_string(), name.chars().take(40).collect());
         }
     }
 
     pub fn group_of(&self, key: &str) -> Option<usize> {
-        self.grupos.iter().position(|g| g.apps.iter().any(|k| k == key))
+        self.grupos
+            .iter()
+            .position(|g| g.apps.iter().any(|k| k == key))
     }
 
     /// Drops app `what` onto `onto`: joins its group, or makes a new one. Returns the group.
@@ -97,7 +100,11 @@ impl Prefs {
 
     /// Drops app `what` onto group `g`.
     pub fn drop_on_group(&mut self, what: &str, g: usize) {
-        if self.grupos.get(g).is_none_or(|x| x.apps.iter().any(|k| k == what)) {
+        if self
+            .grupos
+            .get(g)
+            .is_none_or(|x| x.apps.iter().any(|k| k == what))
+        {
             return;
         }
         let name = self.grupos[g].nombre.clone();

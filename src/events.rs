@@ -116,6 +116,7 @@ pub fn days_from_civil(d: Date) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+#[cfg(test)]
 pub fn civil_from_days(z: i64) -> Date {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -129,6 +130,7 @@ pub fn civil_from_days(z: i64) -> Date {
     (y as i32, m, d)
 }
 
+#[cfg(test)]
 pub fn add_days(d: Date, n: i64) -> Date {
     civil_from_days(days_from_civil(d) + n)
 }
@@ -276,10 +278,7 @@ impl Events {
 
     /// The events the AI bar gets to see: a week back to two months ahead.
     pub fn context_for_ai(&self, today: Date) -> String {
-        let (a, b) = (
-            days_from_civil(today) - 7,
-            days_from_civil(today) + 62,
-        );
+        let (a, b) = (days_from_civil(today) - 7, days_from_civil(today) + 62);
         let mut v: Vec<&Event> = self
             .list
             .iter()
@@ -306,6 +305,28 @@ impl Events {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// "Stream de LoL a las 6:00 p. m." (today), "mañana a las…", "el viernes a las…",
+/// for the drawer's greeting. Events already running say "ahora".
+pub fn next_line(events: &Events, now: i64) -> Option<String> {
+    let e = events.next(now, 7)?;
+    let today = now.div_euclid(1440);
+    let day = days_from_civil(e.date);
+    let when = if e.start_abs() <= now {
+        "ahora".to_string()
+    } else {
+        let at = format!("a las {}", time_12(e.start));
+        match day - today {
+            0 => at,
+            1 => format!("mañana {at}"),
+            _ => format!(
+                "el {} {at}",
+                WEEKDAYS[crate::calendar::weekday(e.date.0, e.date.1, e.date.2) as usize % 7]
+            ),
+        }
+    };
+    Some(format!("{} {when}", e.title))
 }
 
 /// Side-by-side lanes for overlapping events of one day (sorted by start): for each
@@ -523,6 +544,20 @@ mod tests {
     }
 
     #[test]
+    fn next_event_line() {
+        let mut e = Events::default();
+        e.upsert(ev(0, (2026, 12, 28), 18 * 60, 21 * 60));
+        e.upsert(ev(0, (2027, 1, 1), 19 * 60, 20 * 60));
+        let now = days_from_civil((2026, 12, 28)) * 1440 + 16 * 60;
+        assert_eq!(next_line(&e, now).unwrap(), "e0 a las 6:00 p. m.");
+        assert_eq!(next_line(&e, now + 150).unwrap(), "e0 ahora");
+        assert_eq!(
+            next_line(&e, now + 400).unwrap(),
+            "e0 el viernes a las 7:00 p. m."
+        );
+    }
+
+    #[test]
     fn overlapping_lanes() {
         let a = ev(1, (2026, 12, 28), 600, 720);
         let b = ev(2, (2026, 12, 28), 660, 780);
@@ -541,7 +576,10 @@ mod tests {
         let create = r#"{"accion":"crear","id":0,"titulo":"Stream","fecha":"2027-01-01","inicio":"20:00","fin":"23:00","color":3,"nota":"ok"}"#;
         match parse_ai(create, &e) {
             Proposal::Create(x) => {
-                assert_eq!((x.date, x.start, x.end, x.color), ((2027, 1, 1), 1200, 1380, 3))
+                assert_eq!(
+                    (x.date, x.start, x.end, x.color),
+                    ((2027, 1, 1), 1200, 1380, 3)
+                )
             }
             p => panic!("{p:?}"),
         }
@@ -553,6 +591,8 @@ mod tests {
         let gone = r#"{"accion":"borrar","id":9,"titulo":"","fecha":"","inicio":"","fin":"","color":0,"nota":""}"#;
         assert!(matches!(parse_ai(gone, &e), Proposal::Nothing(_)));
         assert!(matches!(parse_ai("no json", &e), Proposal::Nothing(_)));
-        assert!(ai_user_message((2026, 12, 28), 17 * 60, &e, " hola ").contains("id 1 | 2026-12-31"));
+        assert!(
+            ai_user_message((2026, 12, 28), 17 * 60, &e, " hola ").contains("id 1 | 2026-12-31")
+        );
     }
 }

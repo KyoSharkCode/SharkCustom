@@ -55,9 +55,9 @@ mod pill;
 #[cfg(windows)]
 mod previewpanel;
 #[cfg(windows)]
-mod sensors;
-#[cfg(windows)]
 mod secret;
+#[cfg(windows)]
+mod sensors;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
@@ -265,6 +265,8 @@ mod app {
         remind_checked: i64,
         ai_slot: crate::ai::Slot,
         note_slot: crate::ai::Slot,
+        /// The day the note of the day was last asked for ("YYYY-MM-DD"): once a day.
+        note_day: String,
     }
 
     impl Drop for App {
@@ -427,6 +429,7 @@ mod app {
             remind_checked: now_abs(),
             ai_slot: Default::default(),
             note_slot: Default::default(),
+            note_day: String::new(),
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -1853,6 +1856,13 @@ mod app {
                 // The red "now" line moves.
                 c.draw(&self.gfx, &self.events);
             }
+            if let Some(l) = &mut self.launcher
+                && l.is_open()
+            {
+                // The greeting shows the time and the next event.
+                l.agenda = crate::events::next_line(&self.events, now_abs());
+                l.draw(&self.gfx, &self.lapps);
+            }
         }
 
         /// Shows the reminders due since the last check on the island (not while gaming
@@ -1873,9 +1883,10 @@ mod app {
             // With OBS the island is kept out of the capture, so only Kyo sees it; if
             // that setting is off, it would show on stream: stay quiet.
             let hidden_from_obs = self.cfg.modo_juego.ocultar_en_captura_con_obs;
-            let quiet = self.status.as_ref().is_some_and(|s| {
-                s.sleeping_monitor.is_some() || (s.obs && !hidden_from_obs)
-            });
+            let quiet = self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.sleeping_monitor.is_some() || (s.obs && !hidden_from_obs));
             if quiet {
                 crate::log!("Aviso del calendario sin mostrar (juego u OBS)");
                 return;
@@ -2059,14 +2070,93 @@ mod app {
             }
         }
 
-        fn toggle_launcher(&mut self) {
-            let Some(l) = &mut self.launcher else { return };
-            if l.is_open() {
-                l.hide(&self.gfx);
+        /// Opens or closes the drawer. `from` is the button it grows out of (none when
+        /// opened with the Windows key).
+        fn toggle_launcher(&mut self, from: Option<(i32, i32)>) {
+            if self.launcher.as_ref().is_some_and(|l| l.is_open()) {
+                if let Some(l) = &mut self.launcher {
+                    l.hide(&self.gfx);
+                }
                 return;
             }
+            let note = self.note_of_today();
+            let agenda = crate::events::next_line(&self.events, now_abs());
+            let Some(l) = &mut self.launcher else { return };
             l.refresh_index(main_hwnd(), WM_APP_INDEX);
-            l.show(&self.gfx, &self.lapps);
+            l.note = note;
+            l.agenda = agenda;
+            l.show(&self.gfx, &self.lapps, from);
+        }
+
+        /// Today's note from `dato_del_dia.txt`. If it is missing and there is a Claude
+        /// key, asks for one in the background (at most once a day, even if it fails).
+        fn note_of_today(&mut self) -> Option<String> {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let date = (t.wYear as i32, t.wMonth as u32, t.wDay as u32);
+            let today = crate::events::format_date(date);
+            let path = config::data_dir().join("dato_del_dia.txt");
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && let Some((day, line)) = text.trim().split_once('\t')
+                && day == today
+            {
+                return Some(line.to_string());
+            }
+            if self.note_day == today {
+                return None;
+            }
+            let key = crate::secret::load()?;
+            self.note_day = today;
+            let events: Vec<String> = self
+                .events
+                .on_day(date)
+                .iter()
+                .map(|e| format!("{} a las {}", e.title, crate::events::time_12(e.start)))
+                .collect();
+            let context = format!(
+                "Hoy es {}. Son las {}. Eventos de hoy: {}.",
+                crate::events::long_date(date),
+                crate::events::time_12(t.wHour as u32 * 60 + t.wMinute as u32),
+                if events.is_empty() {
+                    "ninguno".to_string()
+                } else {
+                    events.join("; ")
+                }
+            );
+            crate::ai::daily_note(
+                key,
+                context,
+                self.note_slot.clone(),
+                main_hwnd(),
+                WM_APP_NOTE,
+            );
+            None
+        }
+
+        /// The note of the day came back: keep it for today and show it.
+        fn note_arrived(&mut self) {
+            let result = self.note_slot.lock().ok().and_then(|mut g| g.take());
+            match result {
+                Some(Ok(text)) => {
+                    let line = text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("")
+                        .trim_matches('"')
+                        .to_string();
+                    if line.is_empty() {
+                        return;
+                    }
+                    let path = config::data_dir().join("dato_del_dia.txt");
+                    let _ = std::fs::write(path, format!("{}\t{line}\n", self.note_day));
+                    if let Some(l) = &mut self.launcher {
+                        l.note = Some(line);
+                        l.draw(&self.gfx, &self.lapps);
+                    }
+                }
+                Some(Err(e)) => crate::log!("Dato del día: {e}"),
+                None => {}
+            }
         }
 
         fn launcher_act(&mut self, act: Act) {
@@ -2097,7 +2187,21 @@ mod app {
                 },
                 Act::Restart => run_hidden("shutdown.exe", "/r /t 0"),
                 Act::Shutdown => run_hidden("shutdown.exe", "/s /t 0"),
-                Act::Settings => {}
+                Act::PinnedMany(list) => {
+                    for i in list {
+                        if let Some(app) = self.lapps.get(i) {
+                            apps::activate_or_launch(app, &self.running);
+                        }
+                    }
+                }
+                Act::File(path) => launcher::open_path(&path),
+                Act::Setting(uri) => launcher::open_path(uri),
+                Act::Copy(text) => {
+                    if copy_text(&text) {
+                        crate::log!("Cajón: resultado copiado");
+                    }
+                }
+                Act::Settings | Act::Group(_) | Act::Tab | Act::Letter(_) => {}
             }
         }
 
@@ -2363,24 +2467,20 @@ mod app {
         }
     }
 
-    /// Right-click menu in the launcher: 1 = bar, 2 = launcher, 0 = nothing.
-    fn launcher_pin_menu(owner: HWND, in_bar: bool, in_launcher: bool) -> usize {
+    /// Shows a popup menu at the mouse and returns the chosen id (0 = nothing).
+    fn popup(owner: HWND, entries: &[(usize, String)]) -> usize {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return 0;
             };
-            let bar = if in_bar {
-                w!("Quitar de la barra")
-            } else {
-                w!("Fijar en la barra")
-            };
-            let launcher = if in_launcher {
-                w!("Quitar del lanzador")
-            } else {
-                w!("Fijar en el lanzador")
-            };
-            let _ = AppendMenuW(menu, MF_STRING, 2, launcher);
-            let _ = AppendMenuW(menu, MF_STRING, 1, bar);
+            for (id, text) in entries {
+                if *id == 0 {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                } else {
+                    let t = wide(text);
+                    let _ = AppendMenuW(menu, MF_STRING, *id, PCWSTR(t.as_ptr()));
+                }
+            }
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let _ = SetForegroundWindow(owner);
@@ -2397,6 +2497,90 @@ mod app {
             let _ = DestroyMenu(menu);
             cmd as usize
         }
+    }
+
+    /// Right click in the drawer: pin, unpin, rename, and the group entries.
+    fn drawer_right_click(hwnd: HWND, x: i32, y: i32) {
+        let Some(act) = with_app(|a| a.launcher.as_ref()?.act_at(x, y)).flatten() else {
+            return;
+        };
+        if let Act::Group(g) = act {
+            let entries = [
+                (5, "Cambiar nombre del grupo".to_string()),
+                (6, "Deshacer grupo".to_string()),
+            ];
+            match popup(hwnd, &entries) {
+                5 => with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.start_rename_group(&a.gfx, &a.lapps, g);
+                    }
+                }),
+                6 => with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.ungroup(&a.gfx, &a.lapps, g);
+                    }
+                }),
+                _ => None,
+            };
+            return;
+        }
+        let hit = with_app(|a| {
+            let l = a.launcher.as_ref()?;
+            let pin = match &act {
+                Act::Pinned(i) => a.lpins.get(*i)?.clone(),
+                Act::App(id, name) => Pin::App(id.clone(), name.clone()),
+                _ => return None,
+            };
+            let (key, shown) = l.key_of(&act, &a.lapps)?;
+            let grouped = l.in_group(&key);
+            let in_bar = a.bar_pin_index(&pin).is_some();
+            let in_launcher = a.lpins.contains(&pin);
+            Some((pin, key, shown, grouped, in_bar, in_launcher))
+        })
+        .flatten();
+        let Some((pin, key, shown, grouped, in_bar, in_launcher)) = hit else {
+            return;
+        };
+        let mut entries = vec![
+            (
+                2,
+                if in_launcher {
+                    "Quitar del cajón"
+                } else {
+                    "Fijar en el cajón"
+                }
+                .to_string(),
+            ),
+            (
+                1,
+                if in_bar {
+                    "Quitar de la barra"
+                } else {
+                    "Fijar en la barra"
+                }
+                .to_string(),
+            ),
+            (0, String::new()),
+            (3, "Cambiar nombre".to_string()),
+        ];
+        if grouped {
+            entries.push((4, "Sacar del grupo".to_string()));
+        }
+        match popup(hwnd, &entries) {
+            1 => with_app(|a| a.toggle_bar_pin(pin)),
+            2 => with_app(|a| a.toggle_launcher_pin(pin)),
+            3 => with_app(|a| {
+                if let Some(l) = &mut a.launcher {
+                    l.start_rename(&a.gfx, &a.lapps, key, shown);
+                }
+            }),
+            4 => with_app(|a| {
+                if let Some(l) = &mut a.launcher {
+                    l.leave_group(&a.gfx, &a.lapps, &key);
+                }
+            }),
+            _ => None,
+        };
     }
 
     fn run_hidden(exe: &str, args: &str) {
@@ -2991,7 +3175,11 @@ mod app {
                 LRESULT(0)
             }
             WM_APP_LAUNCHER => {
-                with_app(|a| a.toggle_launcher());
+                with_app(|a| a.toggle_launcher(None));
+                LRESULT(0)
+            }
+            WM_APP_NOTE => {
+                with_app(|a| a.note_arrived());
                 LRESULT(0)
             }
             WM_APP_AI => {
@@ -3280,7 +3468,7 @@ mod app {
                 if let Some((Some(Click::Menu(sx, sy)), tb)) = res {
                     // Left click on the SharkCustom button: launcher. Right click: menu.
                     if msg == WM_LBUTTONUP {
-                        with_app(|a| a.toggle_launcher());
+                        with_app(|a| a.toggle_launcher(Some((sx, sy))));
                     } else {
                         let cmd = show_menu(hwnd, sx, sy, tb);
                         if cmd != 0 {
@@ -3381,24 +3569,25 @@ mod app {
             }
             WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
-                let hit = with_app(|a| {
-                    let pin = match a.launcher.as_ref()?.act_at(x, y)? {
-                        Act::Pinned(i) => a.lpins.get(i)?.clone(),
-                        Act::App(id, name) => Pin::App(id, name),
-                        _ => return None,
-                    };
-                    let in_bar = a.bar_pin_index(&pin).is_some();
-                    let in_launcher = a.lpins.contains(&pin);
-                    Some((pin, in_bar, in_launcher))
-                })
-                .flatten();
-                if let Some((pin, in_bar, in_launcher)) = hit {
-                    match launcher_pin_menu(hwnd, in_bar, in_launcher) {
-                        1 => with_app(|a| a.toggle_bar_pin(pin)),
-                        2 => with_app(|a| a.toggle_launcher_pin(pin)),
-                        _ => None,
-                    };
-                }
+                drawer_right_click(hwnd, x, y);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.press(x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                with_app(|a| {
+                    if let Some(l) = &mut a.launcher {
+                        l.wheel(delta, &a.gfx, &a.lapps);
+                    }
+                });
                 LRESULT(0)
             }
             WM_LBUTTONUP => {

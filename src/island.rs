@@ -348,7 +348,11 @@ impl Island {
         if self.flash == Some(Flash::Reminder) && f != Flash::Reminder {
             return;
         }
-        let ms = if f == Flash::Reminder { REMINDER_MS } else { FLASH_MS };
+        let ms = if f == Flash::Reminder {
+            REMINDER_MS
+        } else {
+            FLASH_MS
+        };
         self.flash = Some(f);
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_FLASH, ms, None);

@@ -3,8 +3,8 @@
 //! (or, for the note, once a day when the drawer opens). Nothing stays running.
 
 use anthropic::types::beta::messages::{
-    BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam,
-    BetaOutputConfig, BetaStopReason, MessageCreateParams,
+    BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam, BetaOutputConfig,
+    BetaStopReason, MessageCreateParams,
 };
 use anthropic::{ApiErrorKind, CallError, Client};
 use std::sync::{Arc, Mutex};
@@ -57,9 +57,7 @@ fn spawn(
                     friendly(&e)
                 })?;
             match message.stop_reason {
-                Some(BetaStopReason::Refusal) => {
-                    Err("Claude prefirió no responder a eso.".into())
-                }
+                Some(BetaStopReason::Refusal) => Err("Claude prefirió no responder a eso.".into()),
                 Some(BetaStopReason::SchemaEnforcementFailed) => {
                     Err("Claude no pudo dar una respuesta válida. Prueba otra vez.".into())
                 }
@@ -76,7 +74,12 @@ fn spawn(
     });
 }
 
-fn base(system: &str, user: String, max_tokens: i64, effort: BetaEffortLevel) -> MessageCreateParams {
+fn base(
+    system: &str,
+    user: String,
+    max_tokens: i64,
+    effort: BetaEffortLevel,
+) -> MessageCreateParams {
     MessageCreateParams::new(MODEL, [BetaMessageParam::user(user)], max_tokens)
         .system(system.to_string())
         .output_config(BetaOutputConfig::new().effort(effort))
@@ -87,13 +90,7 @@ fn base(system: &str, user: String, max_tokens: i64, effort: BetaEffortLevel) ->
 
 /// The calendar's AI bar: turns what was typed into a JSON proposal (see `events`).
 pub fn ask_calendar(key: String, user: String, slot: Slot, notify: HWND, msg: u32) {
-    let params = base(
-        crate::events::AI_SYSTEM,
-        user,
-        2000,
-        BetaEffortLevel::Low,
-    )
-    .output_config(
+    let params = base(crate::events::AI_SYSTEM, user, 2000, BetaEffortLevel::Low).output_config(
         BetaOutputConfig::new()
             .effort(BetaEffortLevel::Low)
             .format(BetaJsonOutputFormat::new(crate::events::ai_schema())),

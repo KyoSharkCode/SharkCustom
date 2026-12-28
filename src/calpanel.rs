@@ -116,7 +116,7 @@ fn v(x: f32, y: f32) -> Vector2 {
 
 /// "6 p. m." for the agenda's hour labels.
 fn hour_label(h: u32) -> String {
-    let hh = if h % 12 == 0 { 12 } else { h % 12 };
+    let hh = if h.is_multiple_of(12) { 12 } else { h % 12 };
     format!("{hh} {}", if h % 24 < 12 { "a. m." } else { "p. m." })
 }
 
@@ -238,7 +238,12 @@ impl CalPanel {
     }
 
     /// Claude's answer to the AI bar: shown in the form, nothing is saved yet.
-    pub fn ai_result(&mut self, gfx: &Gfx, result: std::result::Result<String, String>, ev: &Events) {
+    pub fn ai_result(
+        &mut self,
+        gfx: &Gfx,
+        result: std::result::Result<String, String>,
+        ev: &Events,
+    ) {
         self.busy = false;
         match result {
             Err(msg) => self.ai_note = msg,
@@ -608,18 +613,18 @@ impl CalPanel {
                          act: Act,
                          primary: bool,
                          danger: bool| {
-                if primary {
-                    fill(r, p(8.0), &accent);
-                    text(label, &button, r, &on_accent);
-                } else {
-                    if hover == Some(act) {
-                        fill(r, p(8.0), &hov);
-                    }
-                    stroke(r, p(8.0), &border);
-                    text(label, &button, r, if danger { &red } else { &fg });
+            if primary {
+                fill(r, p(8.0), &accent);
+                text(label, &button, r, &on_accent);
+            } else {
+                if hover == Some(act) {
+                    fill(r, p(8.0), &hov);
                 }
-                hits.push((r, act));
-            };
+                stroke(r, p(8.0), &border);
+                text(label, &button, r, if danger { &red } else { &fg });
+            }
+            hits.push((r, act));
+        };
 
         // Panel.
         let panel = rect(0.5, 0.5, wf - 0.5, hf - 0.5);
@@ -629,8 +634,15 @@ impl CalPanel {
         // Left: today and the month.
         let (x0, x1) = (p(PAD), p(PAD + LEFT_W));
         let mut y = p(PAD);
-        let weekday = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
-            [(t.wDayOfWeek as usize) % 7];
+        let weekday = [
+            "Domingo",
+            "Lunes",
+            "Martes",
+            "Miércoles",
+            "Jueves",
+            "Viernes",
+            "Sábado",
+        ][(t.wDayOfWeek as usize) % 7];
         text(weekday, &small, rect(x0, y, x1, y + p(18.0)), &soft);
         let date = format!(
             "{} de {} de {}",
@@ -645,7 +657,12 @@ impl CalPanel {
             calendar::MONTHS[(month as usize).saturating_sub(1) % 12],
             year
         );
-        text(&title, &title_f, rect(x0, y, x1 - p(66.0), y + p(28.0)), &fg);
+        text(
+            &title,
+            &title_f,
+            rect(x0, y, x1 - p(66.0), y + p(28.0)),
+            &fg,
+        );
         for (i, (glyph, act)) in [("\u{E76B}", Act::Previous), ("\u{E76C}", Act::Next)]
             .into_iter()
             .enumerate()
@@ -672,7 +689,12 @@ impl CalPanel {
         {
             let cx = x0 + cw * (i % 7) as f32;
             let cy = y + p(CELL) * (i / 7) as f32;
-            let r = rect(cx + p(2.0), cy + p(1.0), cx + cw - p(2.0), cy + p(CELL) - p(1.0));
+            let r = rect(
+                cx + p(2.0),
+                cy + p(1.0),
+                cx + cw - p(2.0),
+                cy + p(CELL) - p(1.0),
+            );
             let is_today = inside && on_today && n == now.2;
             let is_sel = inside && (year, month, n) == self.selected;
             if is_sel {
@@ -691,7 +713,12 @@ impl CalPanel {
             } else {
                 (&day_f, &faint)
             };
-            text(&n.to_string(), f, rect(r.left, r.top, r.right, r.bottom - p(4.0)), b);
+            text(
+                &n.to_string(),
+                f,
+                rect(r.left, r.top, r.right, r.bottom - p(4.0)),
+                b,
+            );
             if inside && with_events & (1u64 << n) != 0 {
                 let c = (r.left + r.right) / 2.0;
                 let dot = D2D1_ELLIPSE {
@@ -726,7 +753,13 @@ impl CalPanel {
         // Right column.
         let (rx0, rx1) = (p(PAD + LEFT_W + 16.0), wf - p(PAD));
         let caret = |x: f32, cy: f32| unsafe {
-            dc.DrawLine(v(x + 1.0, cy - p(8.0)), v(x + 1.0, cy + p(8.0)), &accent, p(1.5), None);
+            dc.DrawLine(
+                v(x + 1.0, cy - p(8.0)),
+                v(x + 1.0, cy + p(8.0)),
+                &accent,
+                p(1.5),
+                None,
+            );
         };
         if let Some(f) = &self.form {
             let mut y = p(PAD);
@@ -751,7 +784,11 @@ impl CalPanel {
             stroke(
                 fr,
                 p(9.0),
-                if self.focus == Focus::Title { &accent_line } else { &border },
+                if self.focus == Focus::Title {
+                    &accent_line
+                } else {
+                    &border
+                },
             );
             let tr = rect(fr.left + p(12.0), fr.top, fr.right - p(12.0), fr.bottom);
             if f.title.is_empty() && self.focus != Focus::Title {
@@ -768,7 +805,12 @@ impl CalPanel {
             }
             y += p(46.0);
             // Day.
-            text("Día", &tiny, rect(rx0, y, rx0 + p(40.0), y + p(28.0)), &soft);
+            text(
+                "Día",
+                &tiny,
+                rect(rx0, y, rx0 + p(40.0), y + p(28.0)),
+                &soft,
+            );
             let wd = events::WEEKDAYS[calendar::weekday(f.date.0, f.date.1, f.date.2) as usize % 7];
             let dm = calendar::MONTHS[(f.date.1 as usize).saturating_sub(1) % 12].to_lowercase();
             text(
@@ -802,16 +844,32 @@ impl CalPanel {
                         hits.push((b, act));
                     }
                 }
-                text(&events::time_12(value), &button, rect(l.right, r.top, rr.left, r.bottom), &fg);
+                text(
+                    &events::time_12(value),
+                    &button,
+                    rect(l.right, r.top, rr.left, r.bottom),
+                    &fg,
+                );
             };
             text("De", &tiny, rect(rx0, y, rx0 + p(40.0), y + p(30.0)), &soft);
             stepper(rx0 + p(44.0), f.start, Act::StartDown, Act::StartUp, hits);
             let ax = rx0 + p(44.0 + 132.0);
             text("a", &tiny, rect(ax, y, ax + p(22.0), y + p(30.0)), &soft);
-            stepper(ax + p(22.0), f.end.max(f.start), Act::EndDown, Act::EndUp, hits);
+            stepper(
+                ax + p(22.0),
+                f.end.max(f.start),
+                Act::EndDown,
+                Act::EndUp,
+                hits,
+            );
             y += p(44.0);
             // Colour.
-            text("Color", &tiny, rect(rx0, y, rx0 + p(44.0), y + p(24.0)), &soft);
+            text(
+                "Color",
+                &tiny,
+                rect(rx0, y, rx0 + p(44.0), y + p(24.0)),
+                &soft,
+            );
             for (i, (_, (r, g, b))) in events::COLORS.iter().enumerate() {
                 let cx = rx0 + p(56.0) + p(30.0) * i as f32;
                 let cy = y + p(12.0);
@@ -850,7 +908,11 @@ impl CalPanel {
             text("Avisar 10 min antes", &field, row, &fg);
             let sw = rect(rx1 - p(40.0), y + p(6.0), rx1, y + p(24.0));
             fill(sw, p(9.0), if f.remind { &accent } else { &border });
-            let kx = if f.remind { sw.right - p(9.0) } else { sw.left + p(9.0) };
+            let kx = if f.remind {
+                sw.right - p(9.0)
+            } else {
+                sw.left + p(9.0)
+            };
             let knob = D2D1_ELLIPSE {
                 point: v(kx, (sw.top + sw.bottom) / 2.0),
                 radiusX: p(7.0),
@@ -877,7 +939,11 @@ impl CalPanel {
             button_at(hits, cancel, "Cancelar", Act::Cancel, false, false);
             if f.id != 0 && !f.delete_only {
                 let del = rect(rx0, by, rx0 + p(118.0), by + p(32.0));
-                let label = if f.confirm_delete { "¿Seguro? Borrar" } else { "Borrar" };
+                let label = if f.confirm_delete {
+                    "¿Seguro? Borrar"
+                } else {
+                    "Borrar"
+                };
                 button_at(hits, del, label, Act::Delete, false, true);
             }
             return Ok(());
@@ -903,20 +969,47 @@ impl CalPanel {
         // AI bar.
         let ab = rect(rx0, y, rx1, y + p(34.0));
         fill(ab, p(10.0), &well);
-        stroke(ab, p(10.0), if self.focus == Focus::Ask { &accent_line } else { &border });
-        text("✨", &field, rect(ab.left + p(10.0), ab.top, ab.left + p(30.0), ab.bottom), &fg);
+        stroke(
+            ab,
+            p(10.0),
+            if self.focus == Focus::Ask {
+                &accent_line
+            } else {
+                &border
+            },
+        );
+        text(
+            "✨",
+            &field,
+            rect(ab.left + p(10.0), ab.top, ab.left + p(30.0), ab.bottom),
+            &fg,
+        );
         let has_text = !self.ask.trim().is_empty();
-        let send = rect(ab.right - p(66.0), ab.top + p(4.0), ab.right - p(4.0), ab.bottom - p(4.0));
+        let send = rect(
+            ab.right - p(66.0),
+            ab.top + p(4.0),
+            ab.right - p(4.0),
+            ab.bottom - p(4.0),
+        );
         let tr = rect(
             ab.left + p(36.0),
             ab.top,
-            if has_text && !self.busy { send.left - p(6.0) } else { ab.right - p(10.0) },
+            if has_text && !self.busy {
+                send.left - p(6.0)
+            } else {
+                ab.right - p(10.0)
+            },
             ab.bottom,
         );
         if self.busy {
             text("Pensando…", &field, tr, &soft);
         } else if self.ask.is_empty() && self.focus != Focus::Ask {
-            text("Escribe como hablas: «clase el miércoles a las 3»", &field, tr, &faint);
+            text(
+                "Escribe como hablas: «clase el miércoles a las 3»",
+                &field,
+                tr,
+                &faint,
+            );
         } else {
             text(&self.ask, &field, tr, &fg);
         }
@@ -933,7 +1026,12 @@ impl CalPanel {
         }
         y += p(38.0);
         if !self.ai_note.is_empty() {
-            text(&self.ai_note, &tiny, rect(rx0 + p(4.0), y, rx1, y + p(18.0)), &soft);
+            text(
+                &self.ai_note,
+                &tiny,
+                rect(rx0 + p(4.0), y, rx1, y + p(18.0)),
+                &soft,
+            );
         }
 
         // Hours.
@@ -973,16 +1071,40 @@ impl CalPanel {
                 ey1 - 1.0,
             );
             let (cr, cg, cb) = events::COLORS[e.color % events::COLORS.len()].1;
-            let alpha = if hover == Some(Act::Event(e.id)) { 0.85 } else { 1.0 };
-            let b = gfx.brush(color(cr as f32 / 255.0, cg as f32 / 255.0, cb as f32 / 255.0, alpha))?;
+            let alpha = if hover == Some(Act::Event(e.id)) {
+                0.85
+            } else {
+                1.0
+            };
+            let b = gfx.brush(color(
+                cr as f32 / 255.0,
+                cg as f32 / 255.0,
+                cb as f32 / 255.0,
+                alpha,
+            ))?;
             fill(r, p(7.0), &b);
-            let inner = rect(r.left + p(8.0), r.top + p(2.0), r.right - p(6.0), r.bottom - p(2.0));
+            let inner = rect(
+                r.left + p(8.0),
+                r.top + p(2.0),
+                r.right - p(6.0),
+                r.bottom - p(2.0),
+            );
             if r.bottom - r.top >= p(36.0) {
-                text(&e.title, &event_f, rect(inner.left, inner.top, inner.right, inner.top + p(17.0)), &on_event);
+                text(
+                    &e.title,
+                    &event_f,
+                    rect(inner.left, inner.top, inner.right, inner.top + p(17.0)),
+                    &on_event,
+                );
                 text(
                     &e.time_range(),
                     &event_time,
-                    rect(inner.left, inner.top + p(16.0), inner.right, inner.top + p(32.0)),
+                    rect(
+                        inner.left,
+                        inner.top + p(16.0),
+                        inner.right,
+                        inner.top + p(32.0),
+                    ),
                     &on_event,
                 );
             } else {
