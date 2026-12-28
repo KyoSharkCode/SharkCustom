@@ -9,6 +9,7 @@ Explorador de archivos propio de Kyo, compañero de SharkCustom. Crate independi
 - Video y audio en la vista rápida (`media.rs`): Media Foundation, creado al dar a reproducir y liberado al cerrar. El video va en una capa bajo la ventana (DirectComposition) y `paint.rs` deja un hueco; no se redibuja por fotograma. `mfplat.dll` se carga solo al reproducir.
 - La app se instala sola (`install.rs`), sin instalador aparte: al abrirla por primera vez pregunta y deja una copia fija en `%LOCALAPPDATA%\KyoSumiVT\SharkFiles`, el acceso del menú Inicio y la entrada en las apps instaladas de Windows (`--desinstalar`). Abrir un .exe más nuevo actualiza la copia. Solo para el usuario actual.
 - Abrir carpetas y Win+E (`default.rs`) es opcional, solo en HKCU y se deshace con el mismo interruptor. El registro apunta a una copia fija en `%LOCALAPPDATA%\KyoSumiVT\SharkFiles`, no al .exe descargado.
+- Orden: botones en la cabecera (menú si no caben), guardado en Ajustes (`orden`, `al_reves`). Por fecha y por tipo hay secciones (`Grid::heads`); por fecha, las carpetas van mezcladas con los archivos. Ordenar nunca mueve archivos de sitio.
 - Nada se señala solo con color: los colores llevan su nombre y las carpetas, símbolo.
 - Horas en formato de 12 horas.
 

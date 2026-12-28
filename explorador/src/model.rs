@@ -32,6 +32,20 @@ impl Kind {
         }
     }
 
+    pub fn plural(self) -> &'static str {
+        match self {
+            Kind::Folder => "Carpetas",
+            Kind::Image => "Imágenes",
+            Kind::Video => "Videos",
+            Kind::Audio => "Audio",
+            Kind::Text => "Textos",
+            Kind::Pdf => "PDF",
+            Kind::Archive => "Comprimidos",
+            Kind::App => "Aplicaciones",
+            Kind::Other => "Otros archivos",
+        }
+    }
+
     /// Whether the quick view can play it.
     pub fn plays(self) -> bool {
         matches!(self, Kind::Video | Kind::Audio)
@@ -89,6 +103,54 @@ pub enum Sort {
     Name,
     Date,
     Size,
+    Kind,
+}
+
+impl Sort {
+    /// For the buttons, the menu and the settings file.
+    pub const ALL: [(Sort, &str, &str); 4] = [
+        (Sort::Name, "Nombre", "nombre"),
+        (Sort::Date, "Fecha", "fecha"),
+        (Sort::Size, "Tamaño", "tamano"),
+        (Sort::Kind, "Tipo", "tipo"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.1)
+    }
+
+    pub fn id(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("", |s| s.2)
+    }
+
+    pub fn from_id(id: &str) -> Sort {
+        Self::ALL
+            .iter()
+            .find(|s| s.2 == id)
+            .map_or(Sort::Name, |s| s.0)
+    }
+
+    /// Down when it goes from more to less: newest or biggest first.
+    pub fn arrow(self, reverse: bool) -> &'static str {
+        if matches!(self, Sort::Date | Sort::Size) == reverse {
+            "↑"
+        } else {
+            "↓"
+        }
+    }
+
+    /// The order in words.
+    pub fn order_text(self, reverse: bool) -> &'static str {
+        match (self, reverse) {
+            (Sort::Name, false) => "Por nombre: de la A a la Z",
+            (Sort::Name, true) => "Por nombre: de la Z a la A",
+            (Sort::Date, false) => "Por fecha: lo más nuevo primero",
+            (Sort::Date, true) => "Por fecha: lo más antiguo primero",
+            (Sort::Size, false) => "Por tamaño: lo más grande primero",
+            (Sort::Size, true) => "Por tamaño: lo más pequeño primero",
+            (Sort::Kind, _) => "Por tipo de archivo",
+        }
+    }
 }
 
 /// Lower case without accents, for searching and sorting.
@@ -142,14 +204,20 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     (x.len() - i).cmp(&(y.len() - j)).then_with(|| a.cmp(b))
 }
 
-/// Folders first, then by `by`; dates and sizes start with the biggest.
+/// Folders first, then by `by`; dates and sizes start with the biggest. By date,
+/// folders go with the rest, so what was touched last is always on top.
 pub fn sort(v: &mut [Entry], by: Sort, reverse: bool) {
     v.sort_by(|a, b| {
-        b.is_dir().cmp(&a.is_dir()).then_with(|| {
+        let dirs = match by {
+            Sort::Date => Ordering::Equal,
+            _ => b.is_dir().cmp(&a.is_dir()),
+        };
+        dirs.then_with(|| {
             let c = match by {
                 Sort::Name => natural(&a.name, &b.name),
                 Sort::Date => b.modified.cmp(&a.modified),
                 Sort::Size => b.size.cmp(&a.size),
+                Sort::Kind => (a.kind as u8).cmp(&(b.kind as u8)),
             };
             let c = if reverse { c.reverse() } else { c };
             c.then_with(|| natural(&a.name, &b.name))
@@ -241,6 +309,58 @@ pub fn date_text(d: &Local, now: &Local) -> String {
         _ if d.year == now.year => format!("{} {month}, {time}", d.day),
         _ => format!("{} {month} {}", d.day, d.year),
     }
+}
+
+/// The part of the calendar a date is in: "Hoy", "Ayer", "Esta semana"...
+/// Weeks start on Monday.
+pub fn period(d: Option<&Local>, now: &Local) -> String {
+    const M: [&str; 12] = [
+        "Enero",
+        "Febrero",
+        "Marzo",
+        "Abril",
+        "Mayo",
+        "Junio",
+        "Julio",
+        "Agosto",
+        "Septiembre",
+        "Octubre",
+        "Noviembre",
+        "Diciembre",
+    ];
+    let Some(d) = d else {
+        return "Sin fecha".into();
+    };
+    let (day, today) = (day_number(d), day_number(now));
+    // 1970-01-01 was a Thursday.
+    let monday = today - (today + 3).rem_euclid(7);
+    match today - day {
+        ..0 => "Con fecha futura".into(),
+        0 => "Hoy".into(),
+        1 => "Ayer".into(),
+        _ if day >= monday => "Esta semana".into(),
+        _ if day >= monday - 7 => "La semana pasada".into(),
+        _ if (d.year, d.month) == (now.year, now.month) => "Este mes".into(),
+        _ => {
+            let m = M[(d.month.clamp(1, 12) - 1) as usize];
+            if d.year == now.year {
+                m.into()
+            } else {
+                format!("{m} de {}", d.year)
+            }
+        }
+    }
+}
+
+/// Where each run of equal labels starts.
+pub fn sections(labels: impl Iterator<Item = String>) -> Vec<(usize, String)> {
+    let mut v: Vec<(usize, String)> = Vec::new();
+    for (i, l) in labels.enumerate() {
+        if v.last().is_none_or(|x| x.1 != l) {
+            v.push((i, l));
+        }
+    }
+    v
 }
 
 /// Why a name cannot be used for a file, if it cannot.
@@ -389,34 +509,17 @@ pub enum Dir {
     End,
 }
 
-/// Where the focus goes with an arrow key, in a grid of `cols` columns.
-pub fn step(from: Option<usize>, n: usize, cols: usize, d: Dir) -> Option<usize> {
-    if n == 0 {
-        return None;
-    }
-    let Some(i) = from else {
-        return Some(if d == Dir::End { n - 1 } else { 0 });
-    };
-    let cols = cols.max(1);
-    Some(match d {
-        Dir::Left => i.saturating_sub(1),
-        Dir::Right => (i + 1).min(n - 1),
-        Dir::Up => i.checked_sub(cols).unwrap_or(i),
-        Dir::Down if i + cols < n => i + cols,
-        // Last row is shorter: land on its last item.
-        Dir::Down if i / cols < (n - 1) / cols => n - 1,
-        Dir::Down => i,
-        Dir::Home => 0,
-        Dir::End => n - 1,
-    })
-}
+/// Height of the title of a section.
+pub const HEAD: f32 = 34.0;
 
-/// Grid of equal cells filling a width.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Grid of equal cells filling a width, in one piece or in sections with a title.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Grid {
     pub cols: usize,
     pub cell_w: f32,
     pub cell_h: f32,
+    /// First item of each section and where its title goes.
+    pub heads: Vec<(usize, f32)>,
 }
 
 impl Grid {
@@ -426,24 +529,101 @@ impl Grid {
             cols,
             cell_w: width / cols as f32,
             cell_h,
+            heads: Vec::new(),
         }
     }
-    pub fn height(&self, n: usize) -> f32 {
-        n.div_ceil(self.cols) as f32 * self.cell_h
+
+    /// Divides it at the items in `starts`, which begins with 0.
+    pub fn split(mut self, starts: impl Iterator<Item = usize>) -> Grid {
+        for i in starts {
+            let y = match self.heads.last() {
+                Some(&(a, y)) => y + HEAD + (i - a).div_ceil(self.cols) as f32 * self.cell_h,
+                None => 0.0,
+            };
+            self.heads.push((i, y));
+        }
+        self
     }
+
+    /// First item and top of the cells of the section of `i`.
+    fn section(&self, i: usize) -> (usize, f32) {
+        match self.heads.partition_point(|h| h.0 <= i) {
+            0 => (0, 0.0),
+            k => (self.heads[k - 1].0, self.heads[k - 1].1 + HEAD),
+        }
+    }
+
+    pub fn height(&self, n: usize) -> f32 {
+        match n {
+            0 => 0.0,
+            n => self.pos(n - 1).1 + self.cell_h,
+        }
+    }
+
     /// (x, y) of item `i`, relative to the content.
     pub fn pos(&self, i: usize) -> (f32, f32) {
+        let (a, y) = self.section(i);
+        let i = i - a;
         (
             (i % self.cols) as f32 * self.cell_w,
-            (i / self.cols) as f32 * self.cell_h,
+            y + (i / self.cols) as f32 * self.cell_h,
         )
     }
+
+    /// The first item whose row is at `y` or lower.
+    fn first_from(&self, n: usize, y: f32) -> usize {
+        let (mut a, mut b) = (0, n);
+        while a < b {
+            let m = (a + b) / 2;
+            if self.pos(m).1 >= y {
+                b = m;
+            } else {
+                a = m + 1;
+            }
+        }
+        a
+    }
+
     /// Items that touch the rows between `top` and `bottom`.
     pub fn visible(&self, n: usize, top: f32, bottom: f32) -> std::ops::Range<usize> {
-        let a = (top / self.cell_h).floor().max(0.0) as usize * self.cols;
-        let b = (bottom / self.cell_h).ceil().max(0.0) as usize * self.cols;
-        a.min(n)..b.min(n)
+        // A hair more, so a row that ends at `top` is out.
+        let a = self.first_from(n, top - self.cell_h + 0.01);
+        a..self.first_from(n, bottom).max(a)
     }
+
+    /// Where the focus goes with an arrow key.
+    pub fn step(&self, from: Option<usize>, n: usize, d: Dir) -> Option<usize> {
+        if n == 0 {
+            return None;
+        }
+        let Some(i) = from else {
+            return Some(if d == Dir::End { n - 1 } else { 0 });
+        };
+        let i = i.min(n - 1);
+        // Rows can be shorter than the others: then, their last item.
+        let col = |i: usize| (i - self.section(i).0) % self.cols;
+        Some(match d {
+            Dir::Left => i.saturating_sub(1),
+            Dir::Right => (i + 1).min(n - 1),
+            Dir::Up => match i - col(i) {
+                0 => i,
+                row => {
+                    let last = row - 1;
+                    (last - col(last) + col(i)).min(last)
+                }
+            },
+            Dir::Down => match self.first_from(n, self.pos(i).1 + 1.0) {
+                row if row == n => i,
+                row => {
+                    let next = self.first_from(n, self.pos(row).1 + 1.0);
+                    (row + col(i)).min(next - 1)
+                }
+            },
+            Dir::Home => 0,
+            Dir::End => n - 1,
+        })
+    }
+
     /// Items touched by a rectangle (rubber band), in content coordinates.
     pub fn in_rect(&self, n: usize, r: (f32, f32, f32, f32)) -> Vec<usize> {
         self.visible(n, r.1, r.3)
@@ -619,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_first_always() {
+    fn orders() {
         let mut v = vec![
             e("b.txt", false, 9, 5),
             e("z", true, 0, 1),
@@ -627,12 +807,18 @@ mod tests {
         ];
         for (by, want) in [
             (Sort::Name, ["z", "a.txt", "b.txt"]),
-            (Sort::Date, ["z", "a.txt", "b.txt"]),
+            // By date, a folder goes where its date says.
+            (Sort::Date, ["a.txt", "b.txt", "z"]),
             (Sort::Size, ["z", "b.txt", "a.txt"]),
         ] {
             sort(&mut v, by, false);
             assert_eq!(v.iter().map(|x| &x.name[..]).collect::<Vec<_>>(), want);
         }
+        for (by, _, id) in Sort::ALL {
+            assert_eq!(Sort::from_id(id), by);
+        }
+        assert_eq!(Sort::Date.arrow(false), "↓");
+        assert_eq!(Sort::Name.arrow(false), "↑");
         sort(&mut v, Sort::Name, true);
         assert_eq!(v[0].name, "z");
         assert_eq!(v[1].name, "b.txt");
@@ -709,12 +895,53 @@ mod tests {
 
     #[test]
     fn arrows() {
-        assert_eq!(step(None, 7, 3, Dir::Down), Some(0));
-        assert_eq!(step(Some(1), 7, 3, Dir::Down), Some(4));
-        assert_eq!(step(Some(5), 7, 3, Dir::Down), Some(6));
-        assert_eq!(step(Some(6), 7, 3, Dir::Down), Some(6));
-        assert_eq!(step(Some(1), 7, 3, Dir::Up), Some(1));
-        assert_eq!(step(Some(0), 0, 3, Dir::Up), None);
+        let g = Grid::new(300.0, 100.0, 50.0);
+        assert_eq!(g.step(None, 7, Dir::Down), Some(0));
+        assert_eq!(g.step(Some(1), 7, Dir::Down), Some(4));
+        assert_eq!(g.step(Some(5), 7, Dir::Down), Some(6));
+        assert_eq!(g.step(Some(6), 7, Dir::Down), Some(6));
+        assert_eq!(g.step(Some(1), 7, Dir::Up), Some(1));
+        assert_eq!(g.step(Some(0), 0, Dir::Up), None);
+    }
+
+    #[test]
+    fn grid_in_sections() {
+        // Rows: 0 1 / 2 3 4 / 5 / 6 7
+        let g = Grid::new(300.0, 100.0, 50.0).split([0, 2, 6].into_iter());
+        let (a, b) = (50.0 + HEAD, 150.0 + 2.0 * HEAD);
+        assert_eq!(g.heads, [(0, 0.0), (2, a), (6, b)]);
+        assert_eq!(g.pos(1), (100.0, HEAD));
+        assert_eq!(g.pos(5), (0.0, a + HEAD + 50.0));
+        assert_eq!(g.height(8), b + HEAD + 50.0);
+        assert_eq!(g.visible(8, a + HEAD, a + HEAD + 50.0), 2..5);
+        assert_eq!(g.visible(8, 0.0, 1000.0), 0..8);
+        let go = |i, d| g.step(Some(i), 8, d).unwrap();
+        assert_eq!((go(1, Dir::Down), go(4, Dir::Down)), (3, 5));
+        assert_eq!((go(5, Dir::Down), go(7, Dir::Down)), (6, 7));
+        assert_eq!((go(7, Dir::Up), go(4, Dir::Up), go(3, Dir::Up)), (5, 1, 1));
+        assert_eq!(go(0, Dir::Up), 0);
+    }
+
+    #[test]
+    fn periods() {
+        // A Wednesday.
+        let now = at(2026, 12, 16, 9, 0);
+        let p = |y, m, d| period(Some(&at(y, m, d, 12, 0)), &now);
+        assert_eq!(p(2026, 12, 16), "Hoy");
+        assert_eq!(p(2026, 12, 15), "Ayer");
+        assert_eq!(p(2026, 12, 14), "Esta semana");
+        assert_eq!(p(2026, 12, 13), "La semana pasada");
+        assert_eq!(p(2026, 12, 7), "La semana pasada");
+        assert_eq!(p(2026, 12, 6), "Este mes");
+        assert_eq!(p(2026, 11, 30), "Noviembre");
+        assert_eq!(p(2025, 12, 16), "Diciembre de 2025");
+        assert_eq!(p(2026, 12, 17), "Con fecha futura");
+        assert_eq!(period(None, &now), "Sin fecha");
+        let l = ["Hoy", "Hoy", "Ayer"].map(String::from);
+        assert_eq!(
+            sections(l.into_iter()),
+            [(0, "Hoy".to_string()), (2, "Ayer".to_string())]
+        );
     }
 
     #[test]

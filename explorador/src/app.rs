@@ -50,6 +50,8 @@ pub enum Act {
     Blank(usize),
     Scroll(usize),
     SortBy(Sort),
+    /// The orders in a menu, where the buttons do not fit.
+    SortMenu,
     RenameField,
     Shelf,
     ShelfRemove(usize),
@@ -159,6 +161,8 @@ pub struct Pane {
     pub shown: Vec<Entry>,
     pub sel: Selection,
     pub scroll: f32,
+    /// Titles between the files (by date or type) and the item each is before.
+    pub sections: Vec<(usize, String)>,
     /// Item to leave on top when the grid changes shape.
     pub keep: Option<usize>,
     pub loading: bool,
@@ -283,7 +287,8 @@ pub struct App {
     pub toast: Option<(String, bool)>,
     pub effects: Vec<Effect>,
     typed: (String, Instant),
-    sort_by: (Sort, bool),
+    /// Day the sections by date were made on.
+    pub day: u32,
     /// Where the files being dragged would land.
     pub drop_hint: Option<Act>,
     seq: u64,
@@ -357,7 +362,7 @@ impl App {
             toast: None,
             effects: Vec::new(),
             typed: (String::new(), Instant::now()),
-            sort_by: Default::default(),
+            day: 0,
             drop_hint: None,
             seq: 0,
             running: 0,
@@ -489,7 +494,9 @@ impl App {
     }
 
     /// Filters and sorts again, keeping what was selected.
-    fn arrange(&mut self, pane: usize) {
+    pub fn arrange(&mut self, pane: usize) {
+        let now = shell::now();
+        self.day = now.day;
         let (by, rev) = self.sort();
         let p = &mut self.panes[pane];
         let keep: Vec<PathBuf> = p
@@ -506,6 +513,14 @@ impl App {
             .cloned()
             .collect();
         model::sort(&mut p.shown, by, rev);
+        let files = p.shown.iter();
+        p.sections = match by {
+            Sort::Date => model::sections(
+                files.map(|e| model::period(shell::local_time(e.modified).as_ref(), &now)),
+            ),
+            Sort::Kind => model::sections(files.map(|e| e.kind.plural().to_string())),
+            _ => Vec::new(),
+        };
         p.sel = Selection::default();
         for (i, e) in p.shown.iter().enumerate() {
             if keep.contains(&e.path) {
@@ -517,7 +532,7 @@ impl App {
     }
 
     pub fn sort(&self) -> (Sort, bool) {
-        self.sort_by
+        (Sort::from_id(&self.set.orden), self.set.al_reves)
     }
 
     pub fn selected(&self) -> Vec<Entry> {
@@ -535,12 +550,15 @@ impl App {
 
     fn reveal(&mut self) {
         let p = &mut self.panes[self.active];
-        let (Some(i), Some(g)) = (p.sel.focus, p.grid) else {
+        let (Some(i), Some(g)) = (p.sel.focus, &p.grid) else {
             return;
         };
         let y = g.pos(i).1;
         let view = p.view.bottom - p.view.top;
-        p.scroll = model::reveal(p.scroll, view, y, y + g.cell_h + 8.0).max(0.0);
+        // With the title of the section, if it is right above.
+        let head = g.heads.iter().any(|h| h.1 + model::HEAD == y);
+        let top = if head { y - model::HEAD } else { y };
+        p.scroll = model::reveal(p.scroll, view, top, y + g.cell_h + 8.0).max(0.0);
     }
 
     fn open(&mut self, e: Entry) {
@@ -1180,24 +1198,13 @@ impl App {
             }
             v.push(item("Más opciones de Windows…", "", Cmd::Shell));
         } else {
-            let (by, _) = self.sort();
             v.push(item("Nueva carpeta", "Ctrl+Shift+N", Cmd::NewFolder));
             let mut paste = item("Pegar", "Ctrl+V", Cmd::Paste);
             paste.enabled = shell::has_files();
             v.push(paste);
-            for (i, (label, s)) in [
-                ("Ordenar por nombre", Sort::Name),
-                ("Ordenar por fecha", Sort::Date),
-                ("Ordenar por tamaño", Sort::Size),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mut m = item(label, "", Cmd::Sort(s));
-                m.checked = by == s;
-                m.group = i == 0;
-                v.push(m);
-            }
+            let mut orders = self.sort_items();
+            orders[0].group = true;
+            v.append(&mut orders);
             let mut h = group(item("Ver archivos ocultos", "", Cmd::Hidden));
             h.checked = self.set.ver_ocultos;
             v.push(h);
@@ -1205,6 +1212,25 @@ impl App {
         }
         self.panel = Panel::Menu { items: v, x, y };
         self.redraw();
+    }
+
+    fn sort_items(&self) -> Vec<MenuItem> {
+        let (by, _) = self.sort();
+        [
+            ("Ordenar por nombre", Sort::Name),
+            ("Ordenar por fecha", Sort::Date),
+            ("Ordenar por tamaño", Sort::Size),
+            ("Ordenar por tipo", Sort::Kind),
+        ]
+        .map(|(label, s)| MenuItem {
+            label,
+            key: "",
+            cmd: Cmd::Sort(s),
+            enabled: true,
+            checked: by == s,
+            group: false,
+        })
+        .into()
     }
 
     fn pinned(&self, p: &Path) -> bool {
@@ -1297,10 +1323,16 @@ impl App {
     }
 
     fn set_sort(&mut self, s: Sort) {
-        let (by, rev) = self.sort_by;
-        self.sort_by = (s, by == s && !rev);
-        self.arrange(0);
-        self.arrange(1);
+        let (by, rev) = self.sort();
+        let rev = by == s && !rev;
+        self.set.orden = s.id().into();
+        self.set.al_reves = rev;
+        self.save();
+        for i in 0..2 {
+            self.arrange(i);
+            self.panes[i].scroll = 0.0;
+        }
+        self.say(s.order_text(rev), false);
     }
 
     /// Colour and symbol of a folder: chosen, or from its name.
@@ -1470,7 +1502,7 @@ impl App {
                     (b.3, b.4) = (cx, cy);
                     let r = (b.1.min(cx), b.2.min(cy), b.1.max(cx), b.2.max(cy));
                     let p = &mut self.panes[pane];
-                    if let Some(g) = p.grid {
+                    if let Some(g) = &p.grid {
                         p.sel.items = keep;
                         p.sel.items.extend(g.in_rect(p.shown.len(), r));
                         p.sel.focus = p.sel.items.last().copied();
@@ -1650,10 +1682,11 @@ impl App {
         }
         self.set.iconos = new;
         for p in &mut self.panes {
-            if let (Some(g), None) = (p.grid, p.keep)
+            if let (Some(g), None) = (&p.grid, p.keep)
                 && p.scroll > 0.0
             {
-                p.keep = Some((p.scroll / g.cell_h).round() as usize * g.cols);
+                let middle = p.scroll + g.cell_h / 2.0;
+                p.keep = Some(g.visible(p.shown.len(), middle, f32::MAX).start);
             }
         }
         self.redraw();
@@ -1731,6 +1764,10 @@ impl App {
             Act::Close => self.effects.push(Effect::Close),
             Act::RecycleBin => self.effects.push(Effect::RecycleBin),
             Act::SortBy(s) => self.set_sort(s),
+            Act::SortMenu => {
+                let items = self.sort_items();
+                self.panel = Panel::Menu { items, x, y };
+            }
             Act::ShelfRemove(i) => {
                 if i < self.set.de_paso.len() {
                     self.set.de_paso.remove(i);
@@ -1961,8 +1998,8 @@ impl App {
 
     fn step(&mut self, d: Dir, shift: bool) {
         let p = self.pane();
-        let cols = p.grid.map_or(1, |g| g.cols);
-        if let Some(i) = model::step(p.sel.focus, p.shown.len(), cols, d) {
+        let Some(g) = &p.grid else { return };
+        if let Some(i) = g.step(p.sel.focus, p.shown.len(), d) {
             p.sel.click(i, false, shift);
             self.reveal();
         }

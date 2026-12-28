@@ -35,9 +35,10 @@ pub fn now() -> Local {
     unsafe { local(&GetLocalTime()) }
 }
 
-pub fn date_text(filetime: u64, now: &Local) -> String {
+/// A FILETIME in local time.
+pub fn local_time(filetime: u64) -> Option<Local> {
     if filetime == 0 {
-        return String::new();
+        return None;
     }
     let ft = FILETIME {
         dwLowDateTime: filetime as u32,
@@ -45,13 +46,14 @@ pub fn date_text(filetime: u64, now: &Local) -> String {
     };
     let (mut utc, mut loc) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {
-        if FileTimeToSystemTime(&ft, &mut utc).is_err()
-            || SystemTimeToTzSpecificLocalTime(None, &utc, &mut loc).is_err()
-        {
-            return String::new();
-        }
+        FileTimeToSystemTime(&ft, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut loc).ok()?;
     }
-    crate::model::date_text(&local(&loc), now)
+    Some(local(&loc))
+}
+
+pub fn date_text(filetime: u64, now: &Local) -> String {
+    local_time(filetime).map_or_else(String::new, |d| crate::model::date_text(&d, now))
 }
 
 /// The user's own folders: (name in Spanish, icon, path).

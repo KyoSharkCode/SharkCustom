@@ -330,6 +330,17 @@ impl Stage {
     }
 }
 
+/// Makes a file or folder older.
+fn age(p: &Path, by: Duration) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Folders only open with FILE_FLAG_BACKUP_SEMANTICS.
+    std::fs::File::options()
+        .write(true)
+        .custom_flags(0x0200_0000)
+        .open(p)?
+        .set_modified(std::time::SystemTime::now() - by)
+}
+
 fn shots(root: &Path, out: &Path) -> Outcome {
     std::fs::create_dir_all(out)?;
     let videos = sample(root)?;
@@ -409,7 +420,34 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.go(1, root.join("Descargas"), false);
     s.pick("guion.txt")?;
     s.shot(out, "11-dos-carpetas")?;
+    s.click(&Act::SortMenu)?;
+    s.shot(out, "11b-menu-orden")?;
+    s.key(VK_ESCAPE);
     s.app.set.dos_carpetas = false;
+    let day = 86_400;
+    for (n, days) in [
+        ("poster_final.png", 1),
+        ("Miniaturas", 1),
+        ("miniatura_2.png", 9),
+        ("miniatura_10.png", 9),
+        ("voz_final.wav", 45),
+        ("El caso del flan", 45),
+        ("proyecto.zip", 400),
+    ] {
+        age(&videos.join(n), Duration::from_secs(days * day))?;
+    }
+    s.app.go(0, videos.clone(), false);
+    s.settle()?;
+    s.click(&Act::SortBy(Sort::Date))?;
+    s.shot(out, "11c-por-fecha")?;
+    s.app.toast = None;
+    s.app.set.vista = "lista".into();
+    s.shot(out, "11d-por-fecha-lista")?;
+    s.app.set.vista = "cuadricula".into();
+    s.click(&Act::SortBy(Sort::Kind))?;
+    s.shot(out, "11e-por-tipo")?;
+    s.click(&Act::SortBy(Sort::Name))?;
+    s.app.toast = None;
     s.app.set.tema = "claro".into();
     s.app.apply_theme();
     s.shot(out, "12-claro")?;
@@ -604,6 +642,39 @@ fn test(root: &Path) -> Outcome {
         at("miniatura_2.png") < at("miniatura_10.png") && at("miniatura_2.png").is_some(),
         "El orden natural falló",
     )?;
+
+    // By date: newest first, in sections, and the other way round with a second click.
+    age(
+        &videos.join("poster_final.png"),
+        Duration::from_secs(400 * 86_400),
+    )?;
+    age(&videos.join("Puñalada"), Duration::from_secs(800 * 86_400))?;
+    s.app.go(0, videos.clone(), false);
+    s.settle()?;
+    s.click(&Act::SortBy(Sort::Date))?;
+    s.settle()?;
+    let ends = |s: &Stage| {
+        let p = &s.app.panes[0];
+        let name = |e: Option<&crate::model::Entry>| e.map(|e| e.name.clone()).unwrap_or_default();
+        (name(p.shown.first()), name(p.shown.last()))
+    };
+    let p = &s.app.panes[0];
+    ensure(
+        ends(&s).1 == "Puñalada"
+            && p.sections.len() == 3
+            && p.sections[0].1 == "Hoy"
+            && s.app.set.orden == "fecha",
+        &format!("Ordenar por fecha falló: {:?}", p.sections),
+    )?;
+    s.click(&Act::SortBy(Sort::Date))?;
+    s.settle()?;
+    ensure(
+        ends(&s).0 == "Puñalada",
+        "Al revés no empieza por lo más antiguo",
+    )?;
+    s.click(&Act::SortBy(Sort::Name))?;
+    s.settle()?;
+    s.app.toast = None;
 
     // Space on a picture, and copying it.
     s.pick("miniatura_2.png")?;
