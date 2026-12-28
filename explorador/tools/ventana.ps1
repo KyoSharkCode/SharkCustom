@@ -1,0 +1,83 @@
+# Opens the real window on GitHub's Windows, uses it with mouse and keyboard and
+# saves what is on screen. Arguments: the program and the folder for the pictures.
+param([string]$Exe, [string]$Out)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class U {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+}
+"@
+New-Item -ItemType Directory -Force $Out | Out-Null
+function Shot($name) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $m = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size)
+  $m.Save("$Out/$name.png")
+}
+function Check($ok, $what) { if (-not $ok) { Shot "error"; throw $what }; "Bien: $what" }
+function Move-To($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -Milliseconds 40 }
+function Button($f) { [U]::mouse_event($f, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+
+$dir = Join-Path $env:TEMP "sharkfiles-ventana"
+Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force "$dir/Destino" | Out-Null
+$pic = New-Object System.Drawing.Bitmap 640, 400
+$g = [System.Drawing.Graphics]::FromImage($pic); $g.Clear([System.Drawing.Color]::SteelBlue)
+$g.FillEllipse([System.Drawing.Brushes]::Moccasin, 380, 60, 120, 120)
+$pic.Save("$dir/foto.png")
+Set-Content "$dir/guion.txt" "Una prueba con la ventana de verdad." -Encoding utf8
+
+$data = Join-Path $env:APPDATA "KyoSumiVT\SharkFiles"
+New-Item -ItemType Directory -Force $data | Out-Null
+Set-Content "$data/ajustes.toml" "ventana = [10, 10, 970, 690]"
+
+$p = Start-Process $Exe -ArgumentList $dir -PassThru
+Start-Sleep 4
+Check (-not $p.HasExited) "la ventana se abre"
+$p.Refresh(); $h = $p.MainWindowHandle
+Check ($h -ne [IntPtr]::Zero) "la ventana es visible"
+[U]::SetForegroundWindow($h) | Out-Null
+Shot "20-ventana"
+
+# The grid starts at (244, 116) in the window and has six columns here.
+$y = 10 + 116 + 50
+$c = 10 + 244 + 59; $step = 118
+Move-To ($c + $step) $y; Button 2; Button 4; Start-Sleep -Milliseconds 300
+[System.Windows.Forms.SendKeys]::SendWait(" "); Start-Sleep 1
+Shot "21-espacio"
+[System.Windows.Forms.SendKeys]::SendWait("^c"); Start-Sleep 1
+Check ([System.Windows.Forms.Clipboard]::ContainsImage()) "otra aplicación puede pegar la imagen"
+Check ([System.Windows.Forms.Clipboard]::GetImage().Width -eq 640) "la imagen pegada tiene su tamaño"
+[System.Windows.Forms.SendKeys]::SendWait(" "); Start-Sleep -Milliseconds 400
+
+# Drag the text into the folder.
+Move-To ($c + 2 * $step) $y; Button 2
+foreach ($i in 1..20) { Move-To ($c + 2 * $step - $i * $step / 10) ($y + ($i % 2)) }
+Start-Sleep -Milliseconds 300; Shot "22-arrastrar"; Button 4
+Start-Sleep 2
+Check (Test-Path "$dir/Destino/guion.txt") "arrastrar a una carpeta mueve el archivo"
+Check (-not (Test-Path "$dir/guion.txt")) "el archivo movido no queda repetido"
+
+# A second start goes to the same window.
+$q = Start-Process $Exe -ArgumentList "$dir\Destino" -PassThru
+Check ($q.WaitForExit(5000)) "una segunda copia no se queda abierta"
+Start-Sleep 1
+[U]::ShowWindow($h, 3) | Out-Null; Start-Sleep 1
+Shot "23-maximizada"
+[U]::ShowWindow($h, 9) | Out-Null; Start-Sleep 5
+
+$p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds
+Start-Sleep 10
+$p.Refresh(); $b = $p.TotalProcessorTime.TotalMilliseconds
+"En reposo: {0:N0} ms de procesador en 10 s, {1:N0} MB de memoria privada" -f ($b - $a), ($p.PrivateMemorySize64 / 1MB)
+Check (($b - $a) -lt 200) "en reposo no trabaja"
+$p.CloseMainWindow() | Out-Null
+Check ($p.WaitForExit(5000)) "se cierra bien"
+Get-Content "$data/ajustes.toml" | Select-Object -First 14
+if (Test-Path "$data/registro.log") { Get-Content "$data/registro.log" -Encoding utf8 }
+Remove-Item $dir, $data -Recurse -Force

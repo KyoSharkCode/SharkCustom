@@ -1,0 +1,82 @@
+name: Explorador
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "explorador/**"
+      - "src/theme.rs"
+      - "src/gfx.rs"
+      - "src/wallpaper.rs"
+      - ".github/workflows/explorador.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: explorador
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: explorador
+      - name: Formato
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Compilar (release)
+        run: cargo build --release
+      - name: Capturas
+        shell: pwsh
+        run: |
+          $p = Start-Process target/release/sharkfiles.exe -ArgumentList "--captura","capturas" -Wait -PassThru
+          if (Test-Path sharkfiles-error.txt) { Get-Content sharkfiles-error.txt -Encoding utf8 }
+          exit $p.ExitCode
+      - name: Usar la ventana de verdad
+        if: success() || failure()
+        shell: pwsh
+        run: ./tools/ventana.ps1 (Resolve-Path target/release/sharkfiles.exe) capturas
+      # The cloud sessions that write this app can read logs but not artifacts.
+      - name: Capturas en el registro
+        if: always() && contains(github.event.head_commit.message, '[capturas]')
+        shell: bash
+        run: |
+          for f in capturas/*.png; do
+            echo "@@@ $(basename "$f")"
+            base64 -w 4000 "$f"
+          done
+          echo "@@@ fin"
+      - name: Probar con archivos de verdad
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          Remove-Item sharkfiles-error.txt -ErrorAction SilentlyContinue
+          $p = Start-Process target/release/sharkfiles.exe -ArgumentList "--probar" -Wait -PassThru
+          if (Test-Path sharkfiles-error.txt) { Get-Content sharkfiles-error.txt -Encoding utf8 }
+          exit $p.ExitCode
+      - name: Preparar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/sharkfiles.exe dist/SharkFiles.exe
+          "Tamaño del ejecutable: {0:N0} KB" -f ((Get-Item dist/SharkFiles.exe).Length / 1KB)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SharkFiles-Windows
+          path: explorador/dist/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: explorador/capturas/
+          if-no-files-found: ignore
