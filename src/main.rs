@@ -2008,7 +2008,12 @@ mod app {
             .map(|(h, _)| h)
             .collect();
             for h in stray {
-                crate::log!("Ventana vacía que seguía visible: la oculto");
+                let mut buf = [0u16; 64];
+                let n = unsafe { GetClassNameW(h, &mut buf) }.max(0) as usize;
+                crate::log!(
+                    "Ventana vacía que seguía visible ({}): la oculto",
+                    String::from_utf16_lossy(&buf[..n])
+                );
                 unsafe {
                     let _ = ShowWindow(h, SW_HIDE);
                 }
