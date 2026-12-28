@@ -125,16 +125,9 @@ impl NetPanel {
 
     fn place(&self) {
         let (w, h) = self.size();
+        let (x, y) = crate::winutil::beside(self.left, self.bottom, w, h);
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                self.left,
-                self.bottom - h,
-                w,
-                h,
-                SWP_NOACTIVATE,
-            );
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
     }
 

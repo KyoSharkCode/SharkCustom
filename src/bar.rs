@@ -149,7 +149,8 @@ impl Bar {
             opacity: cfg.opacity(),
             show_status: cfg.apariencia.mostrar_estado && primary,
             full,
-            foot: primary && mode == Mode::Visible,
+            // Every visible bar is the same full bar, foot included.
+            foot: mode == Mode::Visible,
             island_slot: primary && full && edge == Edge::Left && cfg.isla.mostrar,
             level: Level::Normal,
             elems: Vec::new(),
@@ -176,6 +177,11 @@ impl Bar {
             self.update_region();
             self.draw(ctx);
         }
+    }
+
+    /// This bar carries the tray button and clock at its foot.
+    pub fn foot(&self) -> bool {
+        self.foot
     }
 
     /// DPI this bar was laid out for.

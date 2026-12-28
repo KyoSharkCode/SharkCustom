@@ -105,3 +105,27 @@ pub fn lparam_point(lp: isize) -> (i32, i32) {
         ((lp >> 16) & 0xffff) as i16 as i32,
     )
 }
+
+/// Top-left corner for a panel of `w`×`h` opened beside a bar button: its left edge at
+/// `left` and its bottom at `bottom`, flipped to the other side when it would leave the
+/// monitor's work area (bars on the right edge), and kept inside it.
+pub fn beside(left: i32, bottom: i32, w: i32, h: i32) -> (i32, i32) {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    let mon = unsafe {
+        MonitorFromPoint(
+            windows::Win32::Foundation::POINT { x: left, y: bottom },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    };
+    let (_, work) = monitor_rects(mon);
+    let x = if left + w > work.right {
+        left - w
+    } else {
+        left
+    };
+    let y = bottom - h;
+    (
+        x.clamp(work.left, (work.right - w).max(work.left)),
+        y.clamp(work.top, (work.bottom - h).max(work.top)),
+    )
+}
