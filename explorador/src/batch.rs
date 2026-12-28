@@ -101,7 +101,7 @@ pub fn problems(
             let k = key(&to);
             // With a bad name, the rest makes no sense.
             model::name_problem(n)
-                .or_else(|| (times[&k] > 1).then_some("Dos quedarían con el mismo nombre"))
+                .or_else(|| (times[&k] > 1).then_some("Nombre repetido"))
                 .or_else(|| {
                     (!old.contains(&k) && exists(&to)).then_some("Ya hay otro con este nombre")
                 })

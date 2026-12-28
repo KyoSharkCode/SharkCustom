@@ -998,7 +998,7 @@ fn test_undo(s: &mut Stage, root: &Path) -> Outcome {
         s.settle()?;
         let t = s.app.toast.clone().unwrap_or_default();
         ensure(!t.1, &format!("{what}: {}", t.0))?;
-        intact(what)
+        intact(&format!("{what} («{}»)", t.0))
     };
     s.app.go(0, dir.clone(), false);
     s.settle()?;

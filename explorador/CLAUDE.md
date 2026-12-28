@@ -10,11 +10,16 @@ Explorador de archivos propio de Kyo, compañero de SharkCustom. Crate independi
 - La app se instala sola (`install.rs`), sin instalador aparte: al abrirla por primera vez pregunta y deja una copia fija en `%LOCALAPPDATA%\KyoSumiVT\SharkFiles`, el acceso del menú Inicio y la entrada en las apps instaladas de Windows (`--desinstalar`). Abrir un .exe más nuevo actualiza la copia. Solo para el usuario actual.
 - Abrir carpetas y Win+E (`default.rs`) es opcional, solo en HKCU y se deshace con el mismo interruptor. El registro apunta a una copia fija en `%LOCALAPPDATA%\KyoSumiVT\SharkFiles`, no al .exe descargado.
 - Orden: botones en la cabecera (menú si no caben), guardado en Ajustes (`orden`, `al_reves`). Por fecha y por tipo hay secciones (`Grid::heads`); por fecha, las carpetas van mezcladas con los archivos. Ordenar nunca mueve archivos de sitio.
+- Buscar y medir carpetas (`scan.rs`, `app/deep.rs`) corren en un hilo solo mientras hacen falta: soltar su `Leash` (borrar el texto, Esc, salir de la carpeta) los para. Nada de índices ni de trabajo en reposo.
+- Deshacer (`ops.rs`): cada operación devuelve un `Undo` con lo que `IFileOperation` dice que hizo. Lo que se mezcló con algo que ya existía o lo reemplazó no se deshace. Una copia deshecha va a la papelera. La pila vive en memoria (50 pasos).
+- Renombrar varios (`batch.rs`, `app/many.rs`): se ve antes de aplicar; por rondas, para que los nombres cruzados no choquen.
+- Pestañas (`app/tabs.rs`): la que está delante vive en su `Pane`, las demás en `Pane::tabs`. Se recuerdan las del panel principal. Lo que se abre desde fuera va a su pestaña o a una nueva.
+- Unidades extraíbles: aparecen con `WM_DEVICECHANGE` (sin sondeo); expulsar usa el verbo «eject» de Windows tras sacar de allí las pestañas (`leave_drive`).
 - Nada se señala solo con color: los colores llevan su nombre y las carpetas, símbolo.
 - Horas en formato de 12 horas.
 
 ## Estructura
-- Lógica pura con tests: `model.rs`, `field.rs` (campo de texto), `icons.rs`, `settings.rs`, `zips.rs` (salvo su módulo `win`).
+- Lógica pura con tests: `batch.rs`, `scan.rs`, `model.rs`, `field.rs` (campo de texto), `icons.rs`, `settings.rs`, `zips.rs` (salvo su módulo `win`).
 - `window.rs`: ventana y mensajes. `app.rs`: estado y qué hace cada clic o tecla. `paint.rs`: dibujo; rellena `hits` con lo que se puede pulsar. `kit.rs`: ayudas de dibujo en píxeles lógicos.
 - Lo que abre menús, diálogos o arrastra va en `App::effects` y se ejecuta con el estado libre (`window::with`).
 - `worker.rs`: hilos (carpetas, miniaturas, vista previa, avisos de cambios). `shell.rs`: portapapeles, arrastre, menú de Windows.

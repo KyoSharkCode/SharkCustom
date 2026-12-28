@@ -5,6 +5,7 @@
 use crate::batch;
 use crate::worker::{Done, Mail};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use windows::Win32::Foundation::HWND;
@@ -310,10 +311,23 @@ pub fn run_noted(owner: Option<HWND>, op: &Op, quiet: bool) -> (Result<bool>, Op
 
 /// Where each file ended after all its changes of name, and the name it had.
 fn renamed(v: &[&PathBuf], done: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, String)> {
+    // Windows may write a folder in another way (short names, capitals), so the
+    // folders are compared as they really are.
+    let mut known: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut real = |p: &Path| {
+        let dir = p.parent().unwrap_or(p);
+        let dir = known
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
+        dir.join(p.file_name().unwrap_or_default())
+    };
     let mut now: Vec<PathBuf> = v.iter().map(|p| (*p).clone()).collect();
+    let mut at: HashMap<PathBuf, usize> =
+        now.iter().enumerate().map(|(i, p)| (real(p), i)).collect();
     for (from, to) in done {
-        if let Some(p) = now.iter_mut().find(|p| *p == from) {
-            *p = to.clone();
+        if let Some(i) = at.remove(&real(from)) {
+            now[i] = now[i].with_file_name(to.file_name().unwrap_or_default());
+            at.insert(real(to), i);
         }
     }
     now.into_iter()
