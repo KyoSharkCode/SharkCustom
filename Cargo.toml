@@ -9,10 +9,15 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 toml_edit = "0.25"
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.2"
 windows-core = "0.61"
+# Claude API, only used when the person types in the calendar's AI bar (or once a day
+# for the drawer's note). Schannel (native-tls) keeps the build free of C toolchains.
+anthropic = { version = "0.5", default-features = false, features = ["native-tls"] }
+tokio = { version = "1", features = ["rt"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
@@ -30,6 +35,7 @@ features = [
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Imaging",
   "Win32_Security",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",

@@ -22,11 +22,14 @@ pub const TIMER_ANIM: usize = 1;
 pub const TIMER_FLASH: usize = 2;
 const ANIM: Duration = Duration::from_millis(340);
 const FLASH_MS: u32 = 2000;
+const REMINDER_MS: u32 = 7000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Flash {
     Song,
     Volume(u32, bool),
+    /// A calendar reminder (its text is in `reminder`); shows even when docked.
+    Reminder,
 }
 
 /// What an animation step finished.
@@ -58,6 +61,7 @@ pub struct Island {
     playing: bool,
     cover: Option<(Arc<Vec<u8>>, ID2D1Bitmap1)>,
     flash: Option<Flash>,
+    reminder: String,
     cur: Rect,
     from: Rect,
     to: Rect,
@@ -98,6 +102,7 @@ impl Island {
             playing: false,
             cover: None,
             flash: None,
+            reminder: String::new(),
             cur: (0.0, 0.0, 0.0, 0.0),
             from: (0.0, 0.0, 0.0, 0.0),
             to: (0.0, 0.0, 0.0, 0.0),
@@ -132,7 +137,7 @@ impl Island {
     /// Where the island rests now (physical pixels).
     fn compact_rect(&self) -> Rect {
         let (mon, _) = monitor_rects(self.monitor);
-        if self.docked {
+        if self.is_docked() {
             return (
                 mon.left as f32 + self.px(4.0),
                 mon.top as f32 + self.px(10.0),
@@ -141,7 +146,7 @@ impl Island {
             );
         }
         let w = match self.flash {
-            Some(Flash::Song) => 340.0,
+            Some(Flash::Song | Flash::Reminder) => 340.0,
             Some(Flash::Volume(..)) => 240.0,
             None if !self.title.is_empty() => 270.0,
             None => 150.0,
@@ -339,10 +344,35 @@ impl Island {
     }
 
     fn start_flash(&mut self, f: Flash) {
+        // A reminder is not cut short by a song or a volume change.
+        if self.flash == Some(Flash::Reminder) && f != Flash::Reminder {
+            return;
+        }
+        let ms = if f == Flash::Reminder {
+            REMINDER_MS
+        } else {
+            FLASH_MS
+        };
         self.flash = Some(f);
         unsafe {
-            SetTimer(Some(self.hwnd), TIMER_FLASH, FLASH_MS, None);
+            SetTimer(Some(self.hwnd), TIMER_FLASH, ms, None);
         }
+    }
+
+    /// Docked on the bar, unless a reminder brings it out for a moment.
+    fn is_docked(&self) -> bool {
+        self.docked && self.flash != Some(Flash::Reminder)
+    }
+
+    /// A calendar reminder: the island comes out to the top centre for a few seconds,
+    /// also when it rests on the bar.
+    pub fn flash_reminder(&mut self, gfx: &Gfx, text: String) {
+        if self.asleep || self.expanded || self.expanding {
+            return;
+        }
+        self.reminder = text;
+        self.start_flash(Flash::Reminder);
+        self.settle(gfx);
     }
 
     pub fn end_flash(&mut self, gfx: &Gfx) {
@@ -400,7 +430,7 @@ impl Island {
     /// Towards the edge it hangs from: up, or left when docked on the side bar.
     fn edge_motion(&self) -> Motion {
         let (_, _, w, h) = self.cur;
-        if self.docked {
+        if self.is_docked() {
             Motion::Slide(-w, 0.0)
         } else {
             Motion::Slide(0.0, -h)
@@ -412,7 +442,7 @@ impl Island {
         let (_, _, w, h) = self.cur;
         let p = |v: f32| (v * self.scale).round();
         let animating = self.anim_start.is_some();
-        let docked = self.docked;
+        let docked = self.is_docked();
         // Hanging from the top edge: only the lower corners are round.
         let hanging =
             !docked && !self.expanding && self.cur.1 <= monitor_rects(self.monitor).0.top as f32;
@@ -518,6 +548,26 @@ impl Island {
                     return Ok(());
                 }
                 match self.flash {
+                    Some(Flash::Reminder) => {
+                        let icons = gfx.icon_format(p(14.0))?;
+                        // Alarm clock glyph (Segoe Fluent Icons).
+                        draw("\u{EA8F}", &icons, rect(p(12.0), 0.0, p(36.0), h), &accent);
+                        let text = gfx.text_format(p(13.0), DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+                        unsafe {
+                            let sign = gfx.dwrite.CreateEllipsisTrimmingSign(&text)?;
+                            let trim = DWRITE_TRIMMING {
+                                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                                ..Default::default()
+                            };
+                            text.SetTrimming(&trim, &sign)?;
+                        }
+                        draw(
+                            &self.reminder,
+                            &text,
+                            rect(p(40.0), 0.0, w - p(16.0), h),
+                            &fg,
+                        );
+                    }
                     Some(Flash::Volume(v, muted)) => {
                         let icons = gfx.icon_format(p(14.0))?;
                         let glyph = crate::audiopanel::volume_glyph(Some(v), muted);

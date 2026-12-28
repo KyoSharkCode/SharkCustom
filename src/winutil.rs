@@ -135,3 +135,41 @@ pub fn beside(left: i32, bottom: i32, w: i32, h: i32) -> (i32, i32) {
 pub fn button_point(left: i32, bottom: i32, scale: f32) -> (i32, i32) {
     (left, bottom - (14.0 * scale).round() as i32)
 }
+
+/// Text on the clipboard, if any.
+pub fn paste_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = (|| -> Option<String> {
+            // CF_UNICODETEXT
+            let h = GetClipboardData(13).ok()?;
+            let mem = windows::Win32::Foundation::HGLOBAL(h.0);
+            let ptr = GlobalLock(mem) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *ptr.add(n) != 0 && n < 1 << 20 {
+                n += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, n));
+            let _ = GlobalUnlock(mem);
+            Some(s)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+/// Empties the clipboard (after the API key was pasted from it).
+pub fn clear_clipboard() {
+    use windows::Win32::System::DataExchange::*;
+    unsafe {
+        if OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}

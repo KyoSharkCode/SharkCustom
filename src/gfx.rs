@@ -129,6 +129,9 @@ impl Gfx {
 
     /// Opening animation for a panel: fades in while growing slightly from 96 %.
     /// Runs on the compositor (no redraws). Call before the first draw.
+    // Not used by the shell any more (panels grow from their button), but kept for
+    // the file explorer, which shares this file.
+    #[allow(dead_code)]
     pub fn pop_in(&self, s: &Surface) {
         let _ = self.pop(s, true, Motion::Pop);
     }
