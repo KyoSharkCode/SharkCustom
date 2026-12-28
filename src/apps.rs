@@ -163,7 +163,8 @@ pub fn load_pinned(pins: &[Pin], gfx: &crate::gfx::Gfx) -> (Vec<Pin>, Vec<Pinned
 }
 
 /// Executable path -> first visible top-level window of that program.
-pub type Running = HashMap<String, HWND>;
+/// App windows by program key, in Z order (the frontmost first).
+pub type Running = HashMap<String, Vec<HWND>>;
 
 fn from_path(p: &Path, gfx: &crate::gfx::Gfx) -> Option<PinnedApp> {
     if !p.exists() {
@@ -316,7 +317,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
     if is_app_window(hwnd)
         && let Some(key) = window_key(hwnd)
     {
-        map.entry(key).or_insert(hwnd);
+        map.entry(key).or_default().push(hwnd);
     }
     true.into()
 }
@@ -459,10 +460,19 @@ fn is_app_window(hwnd: HWND) -> bool {
 /// Taskbar-like click: focus the app, minimize it if it is already in front, or start it.
 pub fn activate_or_launch(app: &PinnedApp, running: &Running) {
     unsafe {
-        if let Some(&hwnd) = (!app.target.is_empty())
+        if let Some(wins) = (!app.target.is_empty())
             .then(|| running.get(&app.target))
             .flatten()
+            .filter(|w| !w.is_empty())
         {
+            let fg = GetForegroundWindow();
+            // Several windows: each click brings the next one (the frontmost is first,
+            // so the one at the back comes forward), like Windows does.
+            let hwnd = if wins.len() > 1 && wins.contains(&fg) {
+                *wins.last().unwrap_or(&wins[0])
+            } else {
+                wins[0]
+            };
             // Async: the window's own thread minimizes or restores it, so Windows can
             // ask us (HSHELL_GETMINRECT) where to animate once we are free to answer.
             if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
@@ -475,8 +485,18 @@ pub fn activate_or_launch(app: &PinnedApp, running: &Running) {
             }
             return;
         }
+    }
+    launch_new(app);
+}
+
+/// Opens one more window or copy of the app (middle click, Shift+click).
+pub fn launch_new(app: &PinnedApp) {
+    unsafe {
         if let Some(id) = &app.app_id {
             crate::launcher::launch(id);
+            return;
+        }
+        if app.launch.is_empty() {
             return;
         }
         let w = wide(&app.launch);

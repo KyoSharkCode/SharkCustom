@@ -71,9 +71,6 @@ pub struct BarConfig {
     pub ocultar_barra_windows: bool,
     /// Reserves screen space so maximized windows never go under the bar.
     pub reservar_espacio: bool,
-    /// The bar always covers its whole edge, with the tray button and clock at the
-    /// foot of the main one. false = "Ola" wave that rises only with a maximized window.
-    pub a_todo_el_alto: bool,
     /// Pinned apps: paths to .exe or .lnk files. Empty = reuse the Windows taskbar pins.
     pub apps: Vec<String>,
 }
@@ -144,7 +141,6 @@ impl Default for BarConfig {
         Self {
             posicion: "izquierda".into(),
             reservar_espacio: true,
-            a_todo_el_alto: false,
             apps: Vec::new(),
             ocultar_barra_windows: true,
         }
@@ -327,8 +323,6 @@ icono_imagen = ""          # con "imagen": ruta a tu PNG, p. ej. 'C:\Users\tu\ic
 posicion = "izquierda"     # borde del monitor principal: "izquierda", "derecha" o "abajo"
 ocultar_barra_windows = true   # oculta la barra de tareas de Windows mientras SharkCustom está abierto
 reservar_espacio = true    # las ventanas maximizadas se apoyan en la barra, sin meterse debajo
-a_todo_el_alto = false     # true: la barra ocupa siempre todo el borde.
-                           # false: barra «Ola» que solo sube al maximizar una ventana.
 # Apps fijadas: rutas a .exe o accesos directos .lnk.
 # Si lo dejas vacío, se usan las mismas que tienes fijadas en la barra de Windows.
 apps = []
@@ -460,7 +454,6 @@ mod tests {
         assert!(cfg.pliegue.mostrar);
         assert!(cfg.lanzador.tecla_windows);
         assert!(cfg.pliegue.bandeja);
-        assert!(!cfg.barra.a_todo_el_alto);
     }
 
     #[test]

@@ -46,6 +46,8 @@ mod netpanel;
 #[cfg(windows)]
 mod pill;
 #[cfg(windows)]
+mod previewpanel;
+#[cfg(windows)]
 mod sensors;
 #[cfg(windows)]
 mod settings;
@@ -149,6 +151,10 @@ mod app {
     const TIMER_NETRATE: usize = 7;
     const TIMER_DASH: usize = 8;
     const TIMER_RECORD: usize = 9;
+    /// The mouse rested on a bar app: show its preview.
+    const TIMER_PREVIEW: usize = 10;
+    /// Preview open: close it once the mouse is neither on it nor on its app.
+    const TIMER_PREVIEW_CHECK: usize = 11;
     /// Minutes between usage samples while recording.
     const RECORD_EVERY_MS: u32 = 60_000;
 
@@ -179,6 +185,8 @@ mod app {
         gfx: Gfx,
         apps: Vec<PinnedApp>,
         running: Running,
+        /// Windows asking for attention (flashing), until they are activated.
+        attention: std::collections::HashSet<isize>,
         bars: Vec<Bar>,
         pill: Option<Pill>,
         tray: Option<tray::TrayHost>,
@@ -200,6 +208,9 @@ mod app {
         settings: Option<crate::settings::Settings>,
         logo: crate::logo::Logo,
         calendar: Option<crate::calpanel::CalPanel>,
+        preview: Option<crate::previewpanel::Preview>,
+        /// App under the mouse waiting for its preview: (bar window, app index).
+        preview_want: Option<(HWND, usize)>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -282,6 +293,7 @@ mod app {
         register_class(w!("SharkCustomIsla"), Some(island_proc));
         register_class(w!("SharkCustomAjustes"), Some(settings_proc));
         register_class(w!("SharkCustomCalendario"), Some(calendar_proc));
+        register_class(w!("SharkCustomVista"), Some(preview_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -335,6 +347,7 @@ mod app {
             gfx,
             apps,
             running: apps::running_windows(),
+            attention: Default::default(),
             bars: Vec::new(),
             pill: None,
             tray: tray_host,
@@ -352,6 +365,8 @@ mod app {
             island_hover: false,
             settings: None,
             calendar: None,
+            preview: None,
+            preview_want: None,
             logo: crate::logo::Logo {
                 style: crate::logo::Style::Grid,
                 image: None,
@@ -485,6 +500,7 @@ mod app {
                 logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
+                attention: &self.attention,
             }
         }
 
@@ -795,6 +811,7 @@ mod app {
                 logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
+                attention: &self.attention,
             };
             for b in &mut self.bars {
                 if Some(b.monitor.0 as isize) != sleeping {
@@ -888,6 +905,80 @@ mod app {
                     let _ = DestroyWindow(p.hwnd);
                 }
             }
+        }
+
+        /// The mouse is over a bar app (or not): open, switch or plan the preview.
+        fn preview_hover(&mut self, bar: HWND, idx: Option<usize>) {
+            let open = self.preview.as_ref().and_then(|p| p.app);
+            match idx {
+                Some(i) if open == Some((bar, i)) => {}
+                Some(i) if open.is_some() => self.open_preview(bar, i),
+                Some(i) => {
+                    if self.preview_want != Some((bar, i)) {
+                        self.preview_want = Some((bar, i));
+                        unsafe {
+                            SetTimer(Some(main_hwnd()), TIMER_PREVIEW, 450, None);
+                        }
+                    }
+                }
+                None => {
+                    self.preview_want = None;
+                    unsafe {
+                        let _ = KillTimer(Some(main_hwnd()), TIMER_PREVIEW);
+                    }
+                }
+            }
+        }
+
+        fn open_preview(&mut self, bar: HWND, idx: usize) {
+            let Some(b) = self.bar_index(bar).map(|i| &self.bars[i]) else {
+                return;
+            };
+            let (Some(anchor), Some(app)) = (b.app_screen_rect(idx), self.apps.get(idx)) else {
+                return;
+            };
+            let edge = b.edge;
+            let wins: Vec<HWND> = (!app.target.is_empty())
+                .then(|| self.running.get(&app.target).cloned())
+                .flatten()
+                .unwrap_or_default();
+            if self.preview.is_none() {
+                self.preview =
+                    create_overlay(w!("SharkCustomVista"), w!("SharkCustom vista previa"))
+                        .ok()
+                        .map(crate::previewpanel::Preview::new);
+            }
+            let (name, icon) = (app.name.clone(), app.icon.clone());
+            if let Some(p) = &mut self.preview {
+                p.open(&self.gfx, bar, idx, &name, icon, &wins, anchor, edge);
+                unsafe {
+                    SetTimer(Some(main_hwnd()), TIMER_PREVIEW_CHECK, 150, None);
+                }
+            }
+        }
+
+        fn close_preview(&mut self) {
+            self.preview_want = None;
+            if let Some(p) = &mut self.preview
+                && p.is_open()
+            {
+                p.close(&self.gfx);
+            }
+            unsafe {
+                let _ = KillTimer(Some(main_hwnd()), TIMER_PREVIEW_CHECK);
+            }
+        }
+
+        /// Whether the cursor is on bar `bar`'s app `idx`.
+        fn cursor_on_app(&self, bar: HWND, idx: usize) -> bool {
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(bar, &mut pt);
+            }
+            self.bar_index(bar)
+                .and_then(|i| self.bars[i].app_at(pt.x, pt.y))
+                == Some(idx)
         }
 
         fn primary_bar(&self) -> Option<&Bar> {
@@ -1086,6 +1177,7 @@ mod app {
             {
                 self.close_calendar();
             }
+            self.close_preview();
         }
 
         fn close_calendar(&mut self) {
@@ -1425,6 +1517,7 @@ mod app {
                 logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
+                attention: &self.attention,
             };
             let mut changed = false;
             for b in &mut self.bars {
@@ -1542,6 +1635,7 @@ mod app {
                 logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
+                attention: &self.attention,
             };
             let mut slept = false;
             for b in &mut self.bars {
@@ -1663,6 +1757,7 @@ mod app {
                 logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
+                attention: &self.attention,
             };
             for b in &mut self.bars {
                 b.set_apps(p, e, &ctx);
@@ -1914,6 +2009,7 @@ mod app {
                 logo: &self.logo,
                 apps: &self.apps,
                 running: &self.running,
+                attention: &self.attention,
             };
             Some(f(&mut self.bars[i], &ctx))
         }
@@ -2404,6 +2500,30 @@ mod app {
                             }
                         }
                     }
+                    TIMER_PREVIEW => {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_PREVIEW);
+                        }
+                        with_app(|a| {
+                            if let Some((bar, i)) = a.preview_want.take()
+                                && a.cursor_on_app(bar, i)
+                            {
+                                a.open_preview(bar, i);
+                            }
+                        });
+                    }
+                    TIMER_PREVIEW_CHECK => {
+                        with_app(|a| {
+                            let keep = a.preview.as_ref().is_some_and(|p| {
+                                p.is_open()
+                                    && (p.cursor_inside()
+                                        || p.app.is_some_and(|(b, i)| a.cursor_on_app(b, i)))
+                            });
+                            if !keep {
+                                a.close_preview();
+                            }
+                        });
+                    }
                     TIMER_RECORD => {
                         with_app(|a| a.record_sample());
                     }
@@ -2430,9 +2550,18 @@ mod app {
                         with_app(|a| {
                             let new = apps::running_windows();
                             let changed = a.apps.iter().any(|p| {
-                                a.running.contains_key(&p.target) != new.contains_key(&p.target)
+                                a.running.get(&p.target).map(|w| w.len())
+                                    != new.get(&p.target).map(|w| w.len())
                             });
+                            // Forget windows that are gone.
+                            let alive: std::collections::HashSet<isize> =
+                                new.values().flatten().map(|h| h.0 as isize).collect();
+                            a.attention.retain(|h| alive.contains(h));
                             a.running = new;
+                            // An open preview follows the app's windows (one was closed...).
+                            if let Some((bar, i)) = a.preview.as_ref().and_then(|p| p.app) {
+                                a.open_preview(bar, i);
+                            }
                             if a.sync_extras() {
                                 let (p, e) = (a.pinned, a.apps.len() - a.pinned);
                                 let ctx = Ctx {
@@ -2440,6 +2569,7 @@ mod app {
                                     logo: &a.logo,
                                     apps: &a.apps,
                                     running: &a.running,
+                                    attention: &a.attention,
                                 };
                                 a.bars.iter_mut().for_each(|b| b.set_apps(p, e, &ctx));
                             } else if changed {
@@ -2612,6 +2742,27 @@ mod app {
                 min_rect(lp)
             }
             m if m == shell && shell != 0 => {
+                // Attention: a window flashes until it is brought to the front.
+                const FLASH: usize = 0x8006;
+                const RUDE_ACTIVATED: usize = 0x8004;
+                let target = lp.0;
+                let changed = with_app(|a| match wp.0 {
+                    FLASH => a.attention.insert(target),
+                    w if w == HSHELL_WINDOWACTIVATED as usize
+                        || w == RUDE_ACTIVATED
+                        || w == HSHELL_WINDOWDESTROYED as usize =>
+                    {
+                        a.attention.remove(&target)
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false);
+                if changed {
+                    with_app(|a| {
+                        let ctx = a.ctx();
+                        a.bars.iter().for_each(|b| b.draw(&ctx));
+                    });
+                }
                 unsafe { SetTimer(Some(hwnd), TIMER_RUNNING, 300, None) };
                 LRESULT(0)
             }
@@ -2624,7 +2775,11 @@ mod app {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp.0);
-                with_app(|a| a.on_bar(hwnd, |b, c| b.mouse_move(x, y, c)));
+                with_app(|a| {
+                    a.on_bar(hwnd, |b, c| b.mouse_move(x, y, c));
+                    let idx = a.bar_index(hwnd).and_then(|i| a.bars[i].app_at(x, y));
+                    a.preview_hover(hwnd, idx);
+                });
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
@@ -2639,8 +2794,39 @@ mod app {
                 };
                 LRESULT(0)
             }
+            WM_MBUTTONUP => {
+                // Middle click on an app: one more window.
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    a.close_preview();
+                    if let Some(app) = a
+                        .bar_index(hwnd)
+                        .and_then(|b| a.bars[b].app_at(x, y))
+                        .and_then(|i| a.apps.get(i))
+                    {
+                        apps::launch_new(app);
+                    }
+                });
+                LRESULT(0)
+            }
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
+                with_app(|a| a.close_preview());
+                if msg == WM_LBUTTONUP && (wp.0 & 0x0004) != 0 {
+                    // Shift+click on an app: one more window, like Windows.
+                    let launched = with_app(|a| {
+                        let app = a
+                            .bar_index(hwnd)
+                            .and_then(|b| a.bars[b].app_at(x, y))
+                            .and_then(|i| a.apps.get(i))?;
+                        apps::launch_new(app);
+                        Some(())
+                    })
+                    .flatten();
+                    if launched.is_some() {
+                        return LRESULT(0);
+                    }
+                }
                 if msg == WM_RBUTTONUP {
                     // Right click on an app: pin or unpin it.
                     let hit = with_app(|a| {
@@ -2845,6 +3031,44 @@ mod app {
                 .flatten();
                 if let Some(act) = act {
                     launcher_do(act);
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    unsafe extern "system" fn preview_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(p) = &mut a.preview {
+                        p.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let act = with_app(|a| a.preview.as_ref().and_then(|p| p.act_at(x, y))).flatten();
+                if let Some(act) = act {
+                    use crate::previewpanel::Act;
+                    // Middle click on a window closes it, as in Windows.
+                    let act = match (msg, act) {
+                        (WM_MBUTTONUP, Act::Activate(h)) => Act::Close(h),
+                        (_, a) => a,
+                    };
+                    if matches!(act, Act::Activate(_)) {
+                        with_app(|a| a.close_preview());
+                    }
+                    crate::previewpanel::run(act);
                 }
                 LRESULT(0)
             }

@@ -44,6 +44,8 @@ pub struct Ctx<'a> {
     pub logo: &'a crate::logo::Logo,
     pub apps: &'a [PinnedApp],
     pub running: &'a Running,
+    /// Windows asking for attention.
+    pub attention: &'a std::collections::HashSet<isize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,7 +130,8 @@ impl Bar {
     ) -> Bar {
         let (mon, _) = monitor_rects(monitor);
         let hidden = mode == Mode::Hidden;
-        let full = cfg.barra.a_todo_el_alto && mode == Mode::Visible;
+        // Visible bars always cover their whole edge (the floating "wave" is gone).
+        let full = mode == Mode::Visible;
         let r0 = if full { 1.0 } else { 0.0 };
         let mut b = Bar {
             hwnd,
@@ -689,9 +692,51 @@ impl Bar {
                                 }
                             }
                         }
-                        if !app.target.is_empty() && ctx.running.contains_key(&app.target) {
+                        let wins = (!app.target.is_empty())
+                            .then(|| ctx.running.get(&app.target))
+                            .flatten()
+                            .map(|w| w.as_slice())
+                            .unwrap_or(&[]);
+                        let calling = wins.iter().any(|h| ctx.attention.contains(&(h.0 as isize)));
+                        if calling {
+                            // Asking for attention: warm ring around the icon.
+                            dc.DrawRoundedRectangle(
+                                &rrect(r, item_r),
+                                &gfx.brush(th::warn(alpha))?,
+                                self.px(2.0),
+                                None,
+                            );
+                        }
+                        if wins.len() > 1 {
+                            // Window count, small, in the corner away from the edge.
+                            let n: Vec<u16> =
+                                wins.len().min(9).to_string().encode_utf16().collect();
+                            let d = self.px(13.0);
+                            let br = rect(
+                                ir.right - d * 0.6,
+                                ir.bottom - d * 0.6,
+                                ir.right + d * 0.4,
+                                ir.bottom + d * 0.4,
+                            );
+                            dc.FillRoundedRectangle(&rrect(br, d / 2.0), &text);
+                            let f = gfx.text_format(self.px(9.0), DWRITE_FONT_WEIGHT_BOLD)?;
+                            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                            dc.DrawText(
+                                &n,
+                                &f,
+                                &br,
+                                &gfx.brush(th::surface(alpha))?,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        if !wins.is_empty() {
                             // Running indicator on the side facing the screen edge.
-                            let (t, l) = (self.px(3.0), self.px(10.0));
+                            let (t, l) = (
+                                self.px(3.0),
+                                self.px(if wins.len() > 1 { 14.0 } else { 10.0 }),
+                            );
                             let o = cr.left + dx - self.px(6.0);
                             let ind = self.map(rect(
                                 o,

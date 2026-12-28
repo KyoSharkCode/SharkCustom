@@ -203,11 +203,6 @@ pub fn rows(section: Section) -> Vec<Row> {
                 Toggle(k("barra", "reservar_espacio")),
             ),
             row(
-                "Ocupar siempre todo el borde",
-                "Apagado: solo sube a todo el borde al maximizar (la Ola).",
-                Toggle(k("barra", "a_todo_el_alto")),
-            ),
-            row(
                 "Apps fijadas",
                 "Vacío: las mismas que en la barra de Windows.",
                 Chips(k("barra", "apps"), Add::Path),
@@ -320,7 +315,6 @@ pub fn read(cfg: &Config, key: Key) -> Option<Value> {
         ("barra", "posicion") => Str(b.posicion.clone()),
         ("barra", "ocultar_barra_windows") => Bool(b.ocultar_barra_windows),
         ("barra", "reservar_espacio") => Bool(b.reservar_espacio),
-        ("barra", "a_todo_el_alto") => Bool(b.a_todo_el_alto),
         ("barra", "apps") => List(b.apps.clone()),
         ("pliegue", "bandeja") => Bool(p.bandeja),
         ("pliegue", "bandeja_agrupada") => Bool(p.bandeja_agrupada),
