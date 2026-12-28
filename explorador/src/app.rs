@@ -921,6 +921,15 @@ impl App {
 
     /// An event of the player `id`.
     pub fn media_event(&mut self, event: i32, id: u64) {
+        crate::log!(
+            "DIAG {id} evento {event} {:?}",
+            self.quick.as_ref().map(|q| (
+                q.opened.elapsed(),
+                q.media
+                    .as_ref()
+                    .map(|m| (m.length(), m.position(), m.error()))
+            ))
+        );
         let media = self.quick.as_mut().and_then(|q| q.media.as_mut());
         let Some(m) = media.filter(|m| m.id == id) else {
             return;
