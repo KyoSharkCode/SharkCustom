@@ -333,7 +333,7 @@ impl DashPanel {
             t.wDay,
             MONTHS[(t.wMonth as usize).saturating_sub(1) % 12]
         );
-        let uptime = format!("Encendido desde hace {}", crate::sysinfo::uptime_text());
+        let uptime = format!("Encendido hace {}", crate::sysinfo::uptime_text());
         let Some(s) = &self.surface else { return };
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
