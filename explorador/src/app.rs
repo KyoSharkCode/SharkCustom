@@ -58,6 +58,8 @@ pub enum Act {
     Theme(&'static str),
     Accent(&'static str),
     Folders(&'static str),
+    /// The slider for the size of the grid's pictures.
+    IconSize,
     FolderColor(usize),
     FolderSymbol(&'static str),
     QuickText,
@@ -131,6 +133,8 @@ pub struct Pane {
     pub shown: Vec<Entry>,
     pub sel: Selection,
     pub scroll: f32,
+    /// Item to leave on top when the grid changes shape.
+    pub keep: Option<usize>,
     pub loading: bool,
     pub error: Option<String>,
     pub query: Field,
@@ -200,6 +204,7 @@ enum Press {
     },
     Text,
     Field,
+    IconSize,
     Scroll {
         pane: usize,
         y: f32,
@@ -234,6 +239,8 @@ pub struct App {
     pub search_focus: bool,
     pub rename: Option<Rename>,
     pub rename_box: Rect,
+    /// Where the size slider runs, set by the drawing code.
+    pub size_track: Rect,
     pub panel: Panel,
     pub quick: Option<Quick>,
     pub toast: Option<(String, bool)>,
@@ -296,6 +303,7 @@ impl App {
             search_focus: false,
             rename: None,
             rename_box: Rect::default(),
+            size_track: Rect::default(),
             panel: Panel::None,
             quick: None,
             toast: None,
@@ -1129,6 +1137,10 @@ impl App {
                 let from = self.panes[pane].scroll;
                 self.press = Press::Scroll { pane, y, from };
             }
+            Act::IconSize => {
+                self.press = Press::IconSize;
+                self.slide_size(x);
+            }
             Act::RenameField => {
                 if let (Some(i), Some(r)) = (self.rename_at(x), self.rename.as_mut()) {
                     r.field.place(i, shift);
@@ -1202,6 +1214,7 @@ impl App {
                 }
                 self.redraw();
             }
+            Press::IconSize => self.slide_size(x),
             Press::Scroll { pane, y: y0, from } => {
                 let p = &mut self.panes[*pane];
                 let view = p.view.bottom - p.view.top;
@@ -1239,6 +1252,9 @@ impl App {
     }
 
     pub fn mouse_up(&mut self) {
+        if matches!(self.press, Press::IconSize) {
+            self.save();
+        }
         if let Press::Item {
             single: Some((p, i)),
             ..
@@ -1315,6 +1331,37 @@ impl App {
                 self.say("Quitada del lateral (la carpeta sigue en su sitio)", false);
             }
             _ => self.redraw(),
+        }
+    }
+
+    /// Changes the size of the grid's pictures, keeping the place.
+    pub fn set_icons(&mut self, percent: f32) {
+        let new = settings::icon_size(percent);
+        if new == self.set.iconos {
+            return;
+        }
+        self.set.iconos = new;
+        for p in &mut self.panes {
+            if let (Some(g), None) = (p.grid, p.keep)
+                && p.scroll > 0.0
+            {
+                p.keep = Some((p.scroll / g.cell_h).round() as usize * g.cols);
+            }
+        }
+        self.redraw();
+    }
+
+    fn slide_size(&mut self, x: f32) {
+        let (t, (min, max)) = (self.size_track, settings::ICONS);
+        let k = ((x - t.left) / (t.right - t.left).max(1.0)).clamp(0.0, 1.0);
+        self.set_icons(min as f32 + k * (max - min) as f32);
+    }
+
+    /// Bigger (or smaller) by a few steps, and remembered.
+    pub fn zoom(&mut self, steps: f32) {
+        if self.quick.is_none() && self.set.vista != "lista" {
+            self.set_icons(self.set.iconos as f32 + steps * 10.0);
+            self.save();
         }
     }
 
@@ -1414,6 +1461,7 @@ impl App {
             | Act::Blank(_)
             | Act::Scroll(_)
             | Act::RenameField
+            | Act::IconSize
             | Act::QuickText
             | Act::Shelf
             | Act::Inert => {}
@@ -1554,6 +1602,8 @@ impl App {
             VK_C if ctrl => self.copy_files(false),
             VK_X if ctrl => self.copy_files(true),
             VK_V if ctrl => self.paste(),
+            VK_ADD | VK_OEM_PLUS if ctrl => self.zoom(1.0),
+            VK_SUBTRACT | VK_OEM_MINUS if ctrl => self.zoom(-1.0),
             VK_D if ctrl => self.command(Cmd::Shelf, 0.0, 0.0),
             VK_F if ctrl => self.search_focus = true,
             VK_N if ctrl && shift => self.new_folder(),

@@ -587,7 +587,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let mut p = POINT { x, y };
                 let _ = ScreenToClient(hwnd, &mut p);
                 let n = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / WHEEL_DELTA as f32;
-                with(|a| a.wheel(p.x as f32 / a.scale, p.y as f32 / a.scale, n));
+                with(|a| {
+                    // MK_CONTROL: the size of the icons, as in Windows' explorer.
+                    if wp.0 & 8 != 0 {
+                        a.zoom(n);
+                    } else {
+                        a.wheel(p.x as f32 / a.scale, p.y as f32 / a.scale, n);
+                    }
+                });
                 return LRESULT(0);
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {

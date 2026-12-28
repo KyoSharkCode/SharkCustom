@@ -16,6 +16,8 @@ pub struct Settings {
     pub carpetas: String,
     /// "cuadricula" or "lista".
     pub vista: String,
+    /// Size of the pictures in the grid, in percent (see `icon_size`).
+    pub iconos: u32,
     pub dos_carpetas: bool,
     pub ver_ocultos: bool,
     pub ultima: String,
@@ -42,6 +44,7 @@ impl Default for Settings {
             color: "sharkcustom".into(),
             carpetas: "asoman".into(),
             vista: "cuadricula".into(),
+            iconos: 70,
             dos_carpetas: false,
             ver_ocultos: false,
             ultima: String::new(),
@@ -52,6 +55,14 @@ impl Default for Settings {
             aspecto: BTreeMap::new(),
         }
     }
+}
+
+/// Smallest and biggest grid pictures, in percent.
+pub const ICONS: (u32, u32) = (40, 140);
+
+/// A size inside the limits, in steps of 5.
+pub fn icon_size(percent: f32) -> u32 {
+    ((percent / 5.0).round() * 5.0).clamp(ICONS.0 as f32, ICONS.1 as f32) as u32
 }
 
 fn base() -> PathBuf {
@@ -139,6 +150,14 @@ pub fn rgb(v: u32) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_sizes_stay_in_range() {
+        assert_eq!(icon_size(71.9), 70);
+        assert_eq!(icon_size(73.0), 75);
+        assert_eq!(icon_size(-10.0), ICONS.0);
+        assert_eq!(icon_size(900.0), ICONS.1);
+    }
 
     #[test]
     fn round_trip() {

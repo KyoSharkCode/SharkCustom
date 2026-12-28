@@ -23,7 +23,6 @@ const INFO: f32 = 296.0;
 const GAP: f32 = 12.0;
 const SHELF: f32 = 68.0;
 const ROW: f32 = 40.0;
-const CELL: (f32, f32) = (152.0, 164.0);
 /// Below this width the details panel makes room for the files.
 const INFO_MIN: f32 = 980.0;
 
@@ -175,6 +174,11 @@ fn play(k: &Kit, x: f32, y: f32, r: f32) {
 }
 
 impl App {
+    /// Scale of the grid's pictures (1 = as in the design).
+    fn zoom_level(&self) -> f32 {
+        self.set.iconos as f32 / 100.0
+    }
+
     fn hot(&self, a: &Act) -> bool {
         self.hover.as_ref() == Some(a)
     }
@@ -733,7 +737,11 @@ impl App {
         let grid = if list {
             Grid::new(vw, vw, ROW)
         } else {
-            Grid::new(vw, CELL.0, CELL.1)
+            {
+                let z = self.zoom_level();
+                // Names stay readable however small the pictures are.
+                Grid::new(vw, (132.0 * z + 20.0).max(108.0), 104.0 * z + 60.0)
+            }
         };
         let n = shown.len();
         let vh = view.bottom - view.top;
@@ -741,6 +749,9 @@ impl App {
         p.view = view;
         p.grid = Some(grid);
         p.content_h = grid.height(n) + 8.0;
+        if let Some(j) = p.keep.take() {
+            p.scroll = grid.pos(j).1;
+        }
         p.scroll = p.scroll.clamp(0.0, (p.content_h - vh).max(0.0));
         let scroll = p.scroll;
 
@@ -811,7 +822,12 @@ impl App {
                 let b = if list {
                     xywh(x + 38.0, y + 5.0, (vw * 0.52).max(200.0) - 44.0, 30.0)
                 } else {
-                    xywh(x + 4.0, y + 117.0, grid.cell_w - 8.0, 28.0)
+                    xywh(
+                        x + 4.0,
+                        y + 104.0 * self.zoom_level() + 13.0,
+                        grid.cell_w - 8.0,
+                        28.0,
+                    )
                 };
                 self.rename_box = b;
                 k.fill(b, 7.0, th::surface(1.0));
@@ -914,37 +930,50 @@ impl App {
         } else if hot {
             k.fill(b, 14.0, th::ink(0.05));
         }
-        let x = (r.left + r.right) / 2.0 - 66.0;
+        let z = self.zoom_level();
+        let x = (r.left + r.right) / 2.0 - 66.0 * z;
         let y = r.top + 11.0;
         let small = if e.is_dir() {
-            let count = self.folder_art(e, x, y, 1.0);
+            let count = self.folder_art(e, x, y, z);
             count.map_or(String::new(), |n| match n {
                 0 => "Vacía".into(),
                 n => model::count_text(n, "elemento", "elementos"),
             })
         } else {
-            self.file_art(e, xywh(x + 8.0, y + 13.0, 116.0, 86.0), 10.0, false);
+            let art = xywh(x + 8.0 * z, y + 13.0 * z, 116.0 * z, 86.0 * z);
+            self.file_art(e, art, 10.0 * z.min(1.0), z);
             format!("{} · {}", e.kind.label(), model::size_text(e.size))
         };
         let renaming = self
             .rename
             .as_ref()
             .is_some_and(|n| n.pane == pane && n.path == e.path);
-        if !renaming {
+        if renaming {
+            return;
+        }
+        let size = if z < 0.85 { 13.0 } else { 14.0 };
+        let y = y + 104.0 * z + 4.0;
+        let (left, w) = (r.left + 8.0, r.right - r.left - 16.0);
+        let (bold, c) = (Weight::Medium, th::text(1.0));
+        // A long name takes the line of the details, which are in the panel too.
+        if k.width(&e.name, size, bold) > w {
+            k.two_lines(&e.name, size, bold, xywh(left, y, w, 38.0), c);
+        } else {
             k.text(
                 &e.name,
-                14.0,
-                Weight::Medium,
+                size,
+                bold,
                 Align::Center,
-                xywh(r.left + 9.0, r.top + 119.0, r.right - r.left - 18.0, 20.0),
-                th::text(1.0),
+                xywh(left, y, w, 20.0),
+                c,
             );
+            let line = xywh(left, y + 19.0, w, 17.0);
             k.text(
                 &small,
                 12.0,
                 Weight::Normal,
                 Align::Center,
-                xywh(r.left + 9.0, r.top + 138.0, r.right - r.left - 18.0, 17.0),
+                line,
                 th::soft(1.0),
             );
         }
@@ -964,7 +993,7 @@ impl App {
     }
 
     /// Picture of a file, or a drawing of what it is.
-    fn file_art(&mut self, e: &Entry, r: Rect, radius: f32, big: bool) {
+    fn file_art(&mut self, e: &Entry, r: Rect, radius: f32, zoom: f32) {
         let k = self.kit.clone();
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
@@ -984,12 +1013,12 @@ impl App {
                     Kind::Image | Kind::Video => k.image(&b, r, radius, true),
                     Kind::Pdf => k.image(&b, inset(r, 6.0), 3.0, false),
                     _ => {
-                        let s = if big { 96.0 } else { 52.0 };
+                        let s = 52.0 * zoom;
                         k.image(&b, xywh(cx - s / 2.0, cy - s / 2.0, s, s), 0.0, false);
                     }
                 }
                 if e.kind == Kind::Video {
-                    play(&k, cx, cy, if big { 26.0 } else { 15.0 });
+                    play(&k, cx, cy, 15.0 * zoom);
                 }
                 return;
             }
@@ -1004,7 +1033,7 @@ impl App {
                 });
             }
             _ => {
-                let s = if big { 64.0 } else { 36.0 };
+                let s = 36.0 * zoom;
                 k.icon(kind_icon(e.kind), r, s, th::accent(0.9));
             }
         }
@@ -1121,7 +1150,7 @@ impl App {
                         rows.push(("Contiene", model::count_text(n, "elemento", "elementos")));
                     }
                 } else {
-                    self.file_art(e, art, 12.0, true);
+                    self.file_art(e, art, 12.0, 1.8);
                     rows.push(("Tamaño", model::size_text(e.size)));
                 }
                 rows.push(("Modificado", shell::date_text(e.modified, now)));
@@ -1273,7 +1302,7 @@ impl App {
                 self.panel = Panel::Menu { items, x, y: r.top };
             }
             Panel::Look => {
-                let r = xywh((w - 18.0 - 412.0).max(8.0), 58.0, 412.0, 334.0);
+                let r = xywh((w - 18.0 - 412.0).max(8.0), 58.0, 412.0, 388.0);
                 base(r);
                 self.hit_area(r, Act::Inert);
                 self.panel = Panel::Look;
@@ -1298,6 +1327,26 @@ impl App {
                     px += 128.0;
                 }
                 y += 48.0;
+                head("Tamaño de los iconos", y);
+                let t = xywh(x, y, 376.0, 20.0);
+                let v = format!("{} %", self.set.iconos);
+                k.text(&v, 13.0, Weight::Medium, Align::Right, t, th::text(1.0));
+                y += 36.0;
+                let track = xywh(x + 9.0, y - 2.0, 358.0, 4.0);
+                self.size_track = track;
+                let (min, max) = settings::ICONS;
+                let part = (self.set.iconos.saturating_sub(min)) as f32 / (max - min) as f32;
+                let knob = track.left + 358.0 * part.min(1.0);
+                k.fill(track, 2.0, th::ink(0.16));
+                k.fill(
+                    rect(track.left, track.top, knob, track.bottom),
+                    2.0,
+                    th::accent(1.0),
+                );
+                let grown = if self.hot(&Act::IconSize) { 10.0 } else { 9.0 };
+                k.circle(knob, y, grown, th::accent(1.0));
+                self.hit_area(xywh(x, y - 14.0, 376.0, 28.0), Act::IconSize);
+                y += 26.0;
                 head("Tema", y);
                 y += 24.0;
                 px = x;

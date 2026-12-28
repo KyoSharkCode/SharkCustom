@@ -44,9 +44,9 @@ Check ($h -ne [IntPtr]::Zero) "la ventana es visible"
 [U]::SetForegroundWindow($h) | Out-Null
 Shot "20-ventana"
 
-# The grid starts at (244, 116) in the window and has four columns here.
-$y = 10 + 116 + 60
-$c = 10 + 244 + 88; $step = 175
+# The grid starts at (244, 116) in the window and has six columns here.
+$y = 10 + 116 + 50
+$c = 10 + 244 + 59; $step = 118
 Move-To ($c + $step) $y; Button 2; Button 4; Start-Sleep -Milliseconds 300
 [System.Windows.Forms.SendKeys]::SendWait(" "); Start-Sleep 1
 Shot "21-espacio"

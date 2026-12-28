@@ -135,6 +135,10 @@ fn sample(root: &Path) -> std::io::Result<PathBuf> {
     std::fs::write(videos.join("voz_final.wav"), vec![0u8; 3 << 20])?;
     std::fs::write(videos.join("guion.txt"), SCRIPT)?;
     std::fs::write(videos.join("proyecto.zip"), vec![1u8; 40_000])?;
+    let _ = save_png(
+        &picture(900, 500, 2),
+        &videos.join("captura con un nombre larguísimo que no cabe ni en dos líneas.png"),
+    );
     let d = root.join("Descargas");
     std::fs::create_dir_all(&d)?;
     let _ = save_png(&picture(800, 600, 1), &d.join("referencia_pose.png"));
@@ -341,6 +345,11 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.panel = Panel::FolderLook(videos.join("El caso del flan"));
     s.shot(out, "08-color-y-simbolo")?;
     s.app.panel = Panel::None;
+    s.app.set.iconos = settings::ICONS.0;
+    s.shot(out, "08b-iconos-minimos")?;
+    s.app.set.iconos = settings::ICONS.1;
+    s.shot(out, "08c-iconos-maximos")?;
+    s.app.set.iconos = Settings::default().iconos;
 
     s.pick("poster_final.png")?;
     s.key(VK_F2);
@@ -576,6 +585,30 @@ fn test(root: &Path) -> Outcome {
     ensure(
         crate::model::transferable(std::slice::from_ref(&d), &d, true).is_empty(),
         "Una carpeta cabe dentro de sí misma",
+    )?;
+
+    // The size slider: dragging it to the end, and Ctrl with minus.
+    s.app.panel = Panel::Look;
+    s.settle()?;
+    s.click(&Act::IconSize)?;
+    let half = s.app.set.iconos;
+    ensure(
+        half == 90,
+        &format!("El centro del deslizador dio {half} %"),
+    )?;
+    let t = s.app.size_track;
+    s.app.mouse_down(t.left + 5.0, t.top);
+    s.app.mouse_move(t.right + 50.0, t.top);
+    s.app.mouse_up();
+    ensure(
+        s.app.set.iconos == settings::ICONS.1,
+        "El deslizador no llega al final",
+    )?;
+    s.key(VK_ESCAPE);
+    s.ctrl(VK_SUBTRACT);
+    ensure(
+        s.app.set.iconos == settings::ICONS.1 - 10,
+        "Ctrl y menos no achica",
     )?;
 
     // Search.

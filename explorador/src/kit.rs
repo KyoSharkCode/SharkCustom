@@ -197,6 +197,21 @@ impl Kit {
         };
     }
 
+    /// A centred name in up to two lines, cut with "…" if it needs more.
+    pub fn two_lines(&self, s: &str, size: f32, weight: Weight, r: Rect, c: Color) {
+        let t: Vec<u16> = s.encode_utf16().collect();
+        let f = self.format(size, weight, Align::Center);
+        unsafe {
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let Ok(l) = self.gfx.dwrite.CreateTextLayout(&t, &f, w, h) else {
+                return;
+            };
+            let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            self.draw_layout(&l, r.left, r.top, c);
+        }
+    }
+
     pub fn width(&self, s: &str, size: f32, weight: Weight) -> f32 {
         self.gfx
             .text_width(s, &self.format(size, weight, Align::Left))
