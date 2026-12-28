@@ -172,6 +172,21 @@ pub fn shell_menu(hwnd: HWND, paths: &[PathBuf], x: i32, y: i32) -> Result<()> {
     }
 }
 
+/// "Eject" of the menu of a drive.
+pub fn eject(hwnd: HWND, drive: &Path) -> Result<()> {
+    unsafe {
+        let m: IContextMenu =
+            items(&[drive.to_path_buf()])?.BindToHandler(None, &BHID_SFUIObject)?;
+        m.InvokeCommand(&CMINVOKECOMMANDINFO {
+            cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+            fMask: 0x100, // CMIC_MASK_NOASYNC
+            hwnd,
+            lpVerb: s!("eject"),
+            ..Default::default()
+        })
+    }
+}
+
 // ---------- Clipboard ----------
 
 /// Keeps the clipboard open while it lives.

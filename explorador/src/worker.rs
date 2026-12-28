@@ -2,6 +2,7 @@
 //! waits for a disk; results arrive as `Done` values plus a posted message.
 
 use crate::model::{self, Entry, Kind};
+use crate::scan::{self, Leash, Sizes};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
@@ -10,6 +11,8 @@ use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HPALETTE};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::*;
 use windows::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
@@ -56,6 +59,10 @@ pub struct Drive {
     pub path: PathBuf,
     pub free: u64,
     pub total: u64,
+    /// Its own name, if it has one.
+    pub name: String,
+    /// It can be unplugged.
+    pub eject: bool,
 }
 
 pub enum Done {
@@ -75,6 +82,20 @@ pub enum Done {
     CopyImage(PathBuf, Option<Pixels>),
     CopyText(Option<String>),
     Drives(Vec<Drive>),
+    Ejected(PathBuf, bool),
+    /// More results of a search; at the end, whether there were too many.
+    Found {
+        pane: usize,
+        seq: u64,
+        found: Vec<Entry>,
+        end: Option<bool>,
+    },
+    Sizes {
+        pane: usize,
+        seq: u64,
+        sizes: Sizes,
+        end: bool,
+    },
     /// A copy, move, rename or delete ended.
     Op(crate::ops::Outcome),
     /// A zip was extracted or made.
@@ -116,32 +137,66 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
 }
 
 pub fn list(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
-    use std::os::windows::fs::MetadataExt;
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(dir)?.flatten() {
-        let Ok(m) = e.metadata() else { continue };
-        let a = m.file_attributes();
-        let is = |f: FILE_FLAGS_AND_ATTRIBUTES| a & f.0 != 0;
-        if (is(FILE_ATTRIBUTE_HIDDEN) && !hidden)
-            || (is(FILE_ATTRIBUTE_HIDDEN) && is(FILE_ATTRIBUTE_SYSTEM))
-        {
-            continue;
+    Ok(std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| scan::found(&e))
+        .filter(|f| !f.system && (hidden || !f.hidden))
+        .map(|f| f.entry)
+        .collect())
+}
+
+/// Looks for names in the folders under `roots`, once the typing stops.
+pub fn search_async(
+    mail: &Mail,
+    (pane, seq): (usize, u64),
+    roots: Vec<PathBuf>,
+    home: PathBuf,
+    query: String,
+    hidden: bool,
+) -> Leash {
+    let (keep, loose) = scan::leash();
+    let mail = mail.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut tell = |found| {
+            mail.send(Done::Found {
+                pane,
+                seq,
+                found,
+                end: None,
+            })
+        };
+        let cut = scan::search(&roots, &home, &query, hidden, &loose, &mut tell);
+        if !loose.stopped() {
+            mail.send(Done::Found {
+                pane,
+                seq,
+                found: Vec::new(),
+                end: Some(cut),
+            });
         }
-        let name = e.file_name().to_string_lossy().into_owned();
-        let dir = is(FILE_ATTRIBUTE_DIRECTORY);
-        out.push(Entry {
-            kind: if dir {
-                Kind::Folder
-            } else {
-                model::kind_of(&name)
-            },
-            path: e.path(),
-            size: if dir { 0 } else { m.file_size() },
-            modified: m.last_write_time(),
-            name,
-        });
-    }
-    Ok(out)
+    });
+    keep
+}
+
+/// Adds up what each folder inside `root` takes.
+pub fn sizes_async(mail: &Mail, pane: usize, seq: u64, root: PathBuf) -> Leash {
+    let (keep, loose) = scan::leash();
+    let mail = mail.clone();
+    std::thread::spawn(move || {
+        let send = |sizes, end| {
+            mail.send(Done::Sizes {
+                pane,
+                seq,
+                sizes,
+                end,
+            })
+        };
+        if let Some(s) = scan::sizes(&root, &loose, &mut |s| send(s, false)) {
+            send(s, true);
+        }
+    });
+    keep
 }
 
 pub fn list_async(mail: &Mail, pane: usize, seq: u64, dir: PathBuf, hidden: bool) {
@@ -161,25 +216,97 @@ pub fn drives_async(mail: &Mail) {
             if mask & (1 << i) == 0 {
                 continue;
             }
-            let path = format!("{}:\\", (b'A' + i) as char);
+            let letter = (b'A' + i) as char;
+            let path = format!("{letter}:\\");
+            let root = HSTRING::from(&path);
             let (mut free, mut total) = (0u64, 0u64);
-            let ok = unsafe {
-                GetDiskFreeSpaceExW(
-                    &HSTRING::from(&path),
-                    Some(&mut free),
-                    Some(&mut total),
-                    None,
-                )
-            };
+            let mut name = [0u16; 64];
+            let ok = unsafe { GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None) };
             if ok.is_ok() && total > 0 {
+                unsafe {
+                    let _ = GetVolumeInformationW(&root, Some(&mut name), None, None, None, None);
+                }
+                let n = name.iter().position(|&c| c == 0).unwrap_or(0);
                 v.push(Drive {
                     path: path.into(),
                     free,
                     total,
+                    name: String::from_utf16_lossy(&name[..n]),
+                    eject: can_eject(letter),
                 });
             }
         }
         mail.send(Done::Drives(v));
+    });
+}
+
+/// Whether a drive is one to unplug: USB sticks and disks, cards, mounted images.
+fn can_eject(letter: char) -> bool {
+    unsafe {
+        // DRIVE_REMOVABLE and DRIVE_CDROM; the network and the RAM do not count.
+        match GetDriveTypeW(&HSTRING::from(format!("{letter}:\\"))) {
+            2 | 5 => return true,
+            3 => {}
+            _ => return false,
+        }
+        // A USB disk says it is fixed: its connection tells. No permissions needed.
+        let Ok(h) = CreateFileW(
+            &HSTRING::from(format!("\\\\.\\{letter}:")),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        ) else {
+            return false;
+        };
+        let ask = STORAGE_PROPERTY_QUERY::default();
+        let mut d = [0u64; 128];
+        let r = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&ask as *const _ as *const _),
+            size_of_val(&ask) as u32,
+            Some(d.as_mut_ptr() as *mut _),
+            size_of_val(&d) as u32,
+            None,
+            None,
+        );
+        let _ = CloseHandle(h);
+        let d = &*(d.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR);
+        let unplugged = [
+            BusTypeUsb,
+            BusTypeSd,
+            BusTypeMmc,
+            BusType1394,
+            BusTypeFileBackedVirtual,
+        ];
+        r.is_ok() && unplugged.contains(&d.BusType)
+    }
+}
+
+/// Windows' own "Eject". Says whether the drive went away.
+pub fn eject_async(mail: &Mail, drive: PathBuf) {
+    let mail = mail.clone();
+    std::thread::spawn(move || {
+        // Our own look at its folders has to end first.
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(300));
+        pause();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let r = crate::shell::eject(mail.hwnd(), &drive);
+        unsafe { CoUninitialize() };
+        if let Err(e) = &r {
+            crate::log!("No pude expulsar la unidad: {e}");
+        }
+        let gone = r.is_ok()
+            && (0..20).any(|_| {
+                pause();
+                !drive.exists()
+            });
+        mail.send(Done::Ejected(drive, gone));
     });
 }
 

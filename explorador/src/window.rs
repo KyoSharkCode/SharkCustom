@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -152,6 +153,10 @@ pub fn main() {
         if crate::install::restarts() {
             crate::install::hand_to_copy(&["--instalado".into()]);
         }
+        // Everything is saved and no file is half done. Leaving the usual way waits
+        // for the libraries that the shell loaded, and once in a while one of them
+        // never answers: the window was gone but the program stayed.
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
 }
 
@@ -274,11 +279,25 @@ fn open(start: Option<PathBuf>, fresh: bool) -> Result<()> {
         let gfx = Rc::new(Gfx::new()?);
         let mut a = App::new(hwnd, gfx, scale(hwnd), Mail::new(hwnd, tx), rx)?;
         let last = PathBuf::from(&a.set.ultima);
-        let first = start
-            .or_else(|| last.is_dir().then_some(last))
+        let outside = start;
+        let first = last
+            .is_dir()
+            .then_some(last)
             .or_else(|| a.places.iter().map(|p| p.2.clone()).find(|p| p.is_dir()))
             .unwrap_or_else(|| "C:\\".into());
-        a.go(0, first, false);
+        let several = a.set.pestanas.len() > 1;
+        match outside {
+            Some(p) if several => {
+                a.restore_tabs();
+                a.go(0, first, false);
+                a.open_outside(p);
+            }
+            Some(p) => a.go(0, p, false),
+            None => {
+                a.restore_tabs();
+                a.go(0, first, false);
+            }
+        }
         if a.set.dos_carpetas {
             a.set_dual(true);
         }
@@ -502,6 +521,7 @@ fn save_place(hwnd: HWND) {
         }
         with(|a| {
             a.set.ventana = Some([r.left, r.top, r.right - r.left, r.bottom - r.top]);
+            a.remember_tabs();
             a.set.maximizada = p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
             a.save();
         });
@@ -612,7 +632,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let text = with(|a| {
                     matches!(
                         a.hover,
-                        Some(Act::QuickText | Act::Search | Act::RenameField)
+                        Some(Act::QuickText | Act::Search | Act::RenameField | Act::ManyField(_))
                     )
                 });
                 let c = if text == Some(true) {
@@ -673,6 +693,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 return LRESULT(0);
             }
+            WM_MBUTTONUP => {
+                with(|a| {
+                    let (x, y) = mouse(a, lp);
+                    a.middle_click(x, y);
+                });
+                return LRESULT(0);
+            }
+            // Something was plugged in or taken out: arrival and removal of volumes.
+            WM_DEVICECHANGE
+                if matches!(wp.0 as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) =>
+            {
+                with(|a| crate::worker::drives_async(&a.mail));
+                return LRESULT(1);
+            }
             WM_XBUTTONUP => {
                 with(|a| a.mouse_button((wp.0 >> 16) & 0xFFFF == 1));
                 return LRESULT(1);
@@ -725,10 +759,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                             d.cbData as usize / 2,
                         );
                         let p = PathBuf::from(std::ffi::OsString::from_wide(t));
-                        with(|a| {
-                            a.quick = None;
-                            a.go(a.active, p, true);
-                        });
+                        with(|a| a.open_outside(p));
                     }
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);

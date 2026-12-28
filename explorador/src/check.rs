@@ -270,6 +270,12 @@ impl Stage {
         self.app.press_key(k, true, false, false);
     }
 
+    fn write(&mut self, s: &str) {
+        for c in s.chars() {
+            self.app.typed(c);
+        }
+    }
+
     /// Selects a file by name.
     fn pick(&mut self, name: &str) -> Outcome {
         let p = &mut self.app.panes[self.app.active];
@@ -427,6 +433,48 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.key(VK_ESCAPE);
     s.app.size = (1360.0, 850.0);
     s.app.set.dos_carpetas = false;
+    s.app.go(0, videos.clone(), false);
+    s.settle()?;
+    s.ctrl(VK_F);
+    s.write("im");
+    s.shot(out, "17-buscar")?;
+    s.app.set.vista = "lista".into();
+    s.shot(out, "17b-buscar-lista")?;
+    s.app.set.vista = "cuadricula".into();
+    s.key(VK_ESCAPE);
+    s.key(VK_ESCAPE);
+    s.app.weigh(0, root.to_path_buf());
+    s.shot(out, "18-que-ocupa-mas")?;
+    s.app.go(0, videos.clone(), false);
+    s.shot(out, "18b-que-ocupa-mas-dentro")?;
+    s.key(VK_ESCAPE);
+    s.app.new_tab(0, root.join("Descargas"), false);
+    s.app.new_tab(0, videos.join("El caso del flan"), false);
+    s.app.drives.push(worker::Drive {
+        path: "E:\\".into(),
+        free: 12 << 30,
+        total: 64 << 30,
+        name: "CLIPS".into(),
+        eject: true,
+    });
+    s.shot(out, "19-pestanas-y-usb")?;
+    let files = |e: &crate::model::Entry| e.name.ends_with(".png");
+    let v = s.app.panes[0].shown.iter().enumerate();
+    s.app.panes[0].sel.items = v.filter(|e| files(e.1)).map(|e| e.0).collect();
+    s.key(VK_F2);
+    s.shot(out, "19b-renombrar-varios")?;
+    s.write("Clip");
+    s.shot(out, "19c-renombrar-varios-listo")?;
+    s.click(&Act::ManyMode(crate::batch::Mode::Replace))?;
+    s.write("miniatura_10");
+    s.key(VK_TAB);
+    s.write("miniatura_2");
+    s.shot(out, "19d-renombrar-con-problema")?;
+    s.key(VK_ESCAPE);
+    s.ctrl(VK_W);
+    s.ctrl(VK_W);
+    s.app.go(0, videos.clone(), false);
+    s.app.drives.pop();
     let day = 86_400;
     for (n, days) in [
         ("poster_final.png", 1),
@@ -851,6 +899,239 @@ fn test(root: &Path) -> Outcome {
         "Buscar no filtró",
     )?;
     test_zips(&mut s, root)?;
+    test_deep(&mut s, root)?;
+    test_undo(&mut s, root)?;
+    test_tabs(&mut s, root)?;
+    Ok(())
+}
+
+fn names(s: &Stage) -> Vec<String> {
+    let p = &s.app.panes[s.app.active];
+    p.shown.iter().map(|e| e.name.clone()).collect()
+}
+
+/// Looking in the folders inside: names and sizes.
+fn test_deep(s: &mut Stage, root: &Path) -> Outcome {
+    let dir = root.join("Hondo");
+    let far = dir.join("Uno").join("Dos");
+    std::fs::create_dir_all(&far)?;
+    std::fs::create_dir_all(dir.join("Poco"))?;
+    std::fs::write(far.join("clip lejano.txt"), vec![b'a'; 70_000])?;
+    std::fs::write(dir.join("Uno").join("otro.txt"), vec![b'a'; 5_000])?;
+    std::fs::write(dir.join("Poco").join("nada.txt"), "a")?;
+    std::fs::write(dir.join("clip cercano.txt"), vec![b'a'; 9_000])?;
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+    s.ctrl(VK_F);
+    s.write("CLIP");
+    s.settle()?;
+    ensure(
+        names(s) == ["clip cercano.txt", "clip lejano.txt"] && s.app.panes[0].sections.len() == 2,
+        &format!("Buscar en subcarpetas dio {:?}", names(s)),
+    )?;
+    let e = s.app.panes[0].shown[1].clone();
+    ensure(
+        s.app.place_of(0, &e).as_deref() == Some("Uno\\Dos"),
+        "No dice dónde está lo encontrado",
+    )?;
+    s.choose("clip lejano.txt", "Ir a su carpeta")?;
+    ensure(
+        s.app.panes[0].path == far && s.app.selected().len() == 1,
+        "«Ir a su carpeta» falló",
+    )?;
+    // In the whole computer, and stopping it.
+    s.ctrl(VK_F);
+    s.write("clip");
+    s.settle()?;
+    s.click(&Act::Everywhere(0, true))?;
+    let going = |s: &Stage| {
+        s.app.panes[0]
+            .hunt
+            .as_ref()
+            .is_some_and(|h| h.leash.is_some())
+    };
+    ensure(going(s), "Buscar en todo el PC no empieza")?;
+    s.click(&Act::ClearSearch)?;
+    ensure(!going(s), "Borrar la búsqueda no la para")?;
+    s.app.panes[0].everywhere = false;
+
+    s.app.weigh(0, dir.clone());
+    s.settle()?;
+    let v: Vec<_> = s.app.panes[0].shown.iter().map(|e| e.size).collect();
+    ensure(
+        v == [75_000, 9_000, 1] && names(s)[0] == "Uno",
+        &format!("Los tamaños salen mal: {v:?} {:?}", names(s)),
+    )?;
+    s.app.go(0, dir.join("Uno"), true);
+    s.settle()?;
+    ensure(
+        s.app.panes[0].shown[0].size == 70_000,
+        "Al entrar se pierden los tamaños",
+    )?;
+    s.key(VK_ESCAPE);
+    ensure(s.app.panes[0].weigh.is_none(), "Esc no deja de medir")?;
+    s.settle()?;
+    Ok(())
+}
+
+/// Ctrl+Z after each kind of change, with real files.
+fn test_undo(s: &mut Stage, root: &Path) -> Outcome {
+    let dir = root.join("Deshacer");
+    let to = dir.join("Destino");
+    std::fs::create_dir_all(&to)?;
+    let files = ["uno.txt", "dos.txt", "tres.txt"];
+    for f in files {
+        std::fs::write(dir.join(f), f)?;
+    }
+    // What each file holds is its first name, so nothing can be swapped unseen.
+    let intact = |what: &str| -> Outcome {
+        for f in files {
+            let t = std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+            ensure(t == f, &format!("{what}: {f} no volvió"))?;
+        }
+        let n = std::fs::read_dir(&dir)?.count();
+        ensure(n == 4, &format!("{what}: quedan {n} elementos, no 4"))
+    };
+    let undo = |s: &mut Stage, what: &str| -> Outcome {
+        s.settle()?;
+        s.ctrl(VK_Z);
+        s.settle()?;
+        let t = s.app.toast.clone().unwrap_or_default();
+        ensure(!t.1, &format!("{what}: {}", t.0))?;
+        intact(&format!("{what} («{}»)", t.0))
+    };
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+
+    s.pick("uno.txt")?;
+    s.key(VK_F2);
+    s.write("otro");
+    s.key(VK_RETURN);
+    s.settle()?;
+    ensure(dir.join("otro.txt").exists(), "No renombró")?;
+    undo(s, "Deshacer un nombre")?;
+
+    s.pick("dos.txt")?;
+    s.key(VK_DELETE);
+    s.settle()?;
+    ensure(!dir.join("dos.txt").exists(), "No borró")?;
+    undo(s, "Deshacer un borrado")?;
+
+    s.pick("tres.txt")?;
+    s.ctrl(VK_X);
+    s.app.go(0, to.clone(), true);
+    s.settle()?;
+    s.ctrl(VK_V);
+    s.settle()?;
+    ensure(to.join("tres.txt").exists(), "No movió")?;
+    undo(s, "Deshacer un movimiento")?;
+
+    s.app.go(0, dir.clone(), true);
+    s.settle()?;
+    s.pick("tres.txt")?;
+    s.ctrl(VK_C);
+    s.app.go(0, to.clone(), true);
+    s.settle()?;
+    s.ctrl(VK_V);
+    s.settle()?;
+    ensure(to.join("tres.txt").exists(), "No copió")?;
+    undo(s, "Deshacer una copia")?;
+    ensure(!to.join("tres.txt").exists(), "La copia sigue ahí")?;
+
+    // Several names at once, seen first and undone in one go.
+    s.app.go(0, dir.clone(), true);
+    s.settle()?;
+    let v = s.app.panes[0].shown.iter().enumerate();
+    s.app.panes[0].sel.items = v.filter(|e| !e.1.is_dir()).map(|e| e.0).collect();
+    s.key(VK_F2);
+    s.write("Clip");
+    let new = s.app.many().map(|m| m.new.clone()).unwrap_or_default();
+    ensure(
+        new == ["Clip 1.txt", "Clip 2.txt", "Clip 3.txt"],
+        &format!("Los nombres nuevos salen mal: {new:?}"),
+    )?;
+    s.settle()?;
+    s.click(&Act::ManyApply)?;
+    s.settle()?;
+    ensure(
+        new.iter().all(|n| dir.join(n).exists()) && !dir.join("uno.txt").exists(),
+        "No cambió los nombres",
+    )?;
+    undo(s, "Deshacer varios nombres")?;
+
+    // Names that go round, and the way back.
+    let ring = [
+        ("uno.txt", "dos.txt"),
+        ("dos.txt", "tres.txt"),
+        ("tres.txt", "uno.txt"),
+    ];
+    let ring = ring.map(|(a, b)| (dir.join(a), b.to_string())).to_vec();
+    let (r, back) = ops::run_noted(None, &Op::RenameMany(ring), true);
+    r?;
+    let t = std::fs::read_to_string(dir.join("dos.txt"))?;
+    ensure(t == "uno.txt", "Los nombres cruzados fallan")?;
+    let back = back.ok_or("Los nombres cruzados no se pueden deshacer")?;
+    ops::run_noted(None, &Op::Undo(back), true).0?;
+    intact("Deshacer nombres cruzados")?;
+
+    // If the file is not there any more, it says so.
+    s.settle()?;
+    s.pick("uno.txt")?;
+    s.key(VK_F2);
+    s.write("perdido");
+    s.key(VK_RETURN);
+    s.settle()?;
+    std::fs::rename(dir.join("perdido.txt"), root.join("lejos.txt"))?;
+    s.ctrl(VK_Z);
+    ensure(
+        s.app.toast.as_ref().is_some_and(|t| t.1),
+        "No avisa de que ya no se puede deshacer",
+    )?;
+    s.settle()?;
+    Ok(())
+}
+
+fn test_tabs(s: &mut Stage, root: &Path) -> Outcome {
+    let (a, b) = (root.join("Hondo"), root.join("Deshacer"));
+    s.app.go(0, a.clone(), false);
+    s.settle()?;
+    s.ctrl(VK_T);
+    s.app.go(0, b.clone(), true);
+    s.settle()?;
+    let here = |s: &Stage| s.app.panes[0].path.clone();
+    s.ctrl(VK_TAB);
+    ensure(here(s) == a, "Ctrl+Tab no cambia de pestaña")?;
+    s.settle()?;
+    s.click(&Act::Tab(0, 1))?;
+    ensure(here(s) == b, "El clic no cambia de pestaña")?;
+    s.app.press_key(VK_LEFT, false, false, true);
+    ensure(here(s) == a, "La pestaña no recuerda por dónde pasó")?;
+    s.app.press_key(VK_RIGHT, false, false, true);
+    s.app.open_outside(a.clone());
+    ensure(
+        here(s) == a && s.app.panes[0].tabs.len() == 2,
+        "Una carpeta ya abierta se repite",
+    )?;
+    s.app.remember_tabs();
+    ensure(
+        s.app.set.pestanas == [a.clone(), b.clone()] && s.app.set.pestana == 0,
+        "No recuerda las pestañas",
+    )?;
+    s.ctrl(VK_W);
+    ensure(
+        here(s) == b && s.app.panes[0].tabs.len() == 1,
+        "Ctrl+W no cierra la pestaña",
+    )?;
+    s.settle()?;
+    // A drive that goes away takes its folders with it.
+    s.app.new_tab(0, a, false);
+    s.app.leave_drive(root);
+    let left = s.app.panes[0].tab_paths();
+    ensure(
+        !left.iter().any(|p| crate::model::is_inside(p, root)),
+        &format!("Quedan carpetas de la unidad: {left:?}"),
+    )?;
+    s.settle()?;
     Ok(())
 }
 

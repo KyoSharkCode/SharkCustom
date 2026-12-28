@@ -4,10 +4,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod batch;
 mod field;
 mod icons;
 mod log;
 mod model;
+mod scan;
 mod settings;
 #[allow(dead_code)] // shared with SharkCustom, which uses all of it
 #[path = "../../src/theme.rs"]

@@ -1,7 +1,8 @@
 //! Draws the whole window from the state in `app.rs`, in logical pixels, and
 //! leaves in `hits` what can be clicked and where.
 
-use crate::app::{Act, App, Cached, Panel, Shown, has_picture, thumb_key};
+use crate::app::{Act, App, Cached, Many, Panel, Shown, has_picture, thumb_key};
+use crate::batch::Mode;
 use crate::gfx::{color, rect, th};
 use crate::icons;
 use crate::kit::{Align, Color, Kit, Rect, Weight, blend, inset, xywh};
@@ -437,7 +438,10 @@ impl App {
         };
         x -= 10.0 + sw;
         self.search(xywh(x, y, sw, 36.0));
-        self.crumbs(98.0, x - 12.0, y);
+        x -= 40.0;
+        let a = Act::TabNew(self.active);
+        self.icon_button(xywh(x, y, 36.0, 36.0), icons::ADD, 16.0, true, a);
+        self.crumbs(98.0, x - 6.0, y);
     }
 
     fn search(&mut self, r: Rect) {
@@ -579,7 +583,12 @@ impl App {
         let k = self.kit.clone();
         let x = 12.0;
         let here = self.panes[self.active].path.clone();
-        let drives: Vec<_> = self.drives.iter().take(6).cloned().collect();
+        let mut drives = self.drives.clone();
+        // If they do not all fit, what was just plugged in stays.
+        while drives.len() > 6 {
+            let i = drives.iter().rposition(|d| !d.eject);
+            drives.remove(i.unwrap_or(drives.len() - 1));
+        }
         let dh = if h < 620.0 { 32.0 } else { 46.0 };
         let mut y = h - GAP - dh * drives.len() as f32;
         let bottom = y - 8.0;
@@ -589,10 +598,16 @@ impl App {
             if self.hot(&a) {
                 k.fill(r, 10.0, th::ink(0.06));
             }
-            let name = d.path.to_string_lossy().trim_end_matches('\\').to_string();
-            let line = xywh(r.left + 12.0, y + 4.0, SIDE - 32.0, 20.0);
-            k.text(&name, 13.0, Weight::Bold, Align::Left, line, th::text(1.0));
+            let mut name = d.path.to_string_lossy().trim_end_matches('\\').to_string();
+            if !d.name.is_empty() && d.eject {
+                name = format!("{name} {}", d.name);
+            }
+            let right = r.right - if d.eject { 40.0 } else { 12.0 };
+            let line = rect(r.left + 12.0, y + 4.0, right, y + 24.0);
             let free = format!("{} libres", model::size_text(d.free));
+            let mut t = line;
+            t.right -= k.width(&free, 12.0, Weight::Normal) + 6.0;
+            k.text(&name, 13.0, Weight::Bold, Align::Left, t, th::text(1.0));
             k.text(
                 &free,
                 12.0,
@@ -622,6 +637,10 @@ impl App {
                 );
             }
             self.hit_area(r, a);
+            if d.eject {
+                let b = rect(r.right - 36.0, y + 1.0, r.right - 2.0, r.bottom - 1.0);
+                self.icon_button(b, icons::EJECT, 16.0, true, Act::Eject(d.path));
+            }
             y += dh;
         }
 
@@ -691,6 +710,124 @@ impl App {
 
     // ---------- Files ----------
 
+    /// The tabs of a pane, when there are several.
+    fn tab_strip(&mut self, i: usize, r: Rect) {
+        let k = self.kit.clone();
+        let v = self.panes[i].tab_paths();
+        let front = self.panes[i].tab;
+        let w = ((r.right - r.left - 34.0) / v.len() as f32).min(190.0);
+        for (n, path) in v.iter().enumerate() {
+            let b = xywh(r.left + n as f32 * w, r.top, w - 4.0, r.bottom - r.top);
+            let (a, x) = (Act::Tab(i, n), Act::TabClose(i, n));
+            let on = n == front;
+            let hot = self.hot(&a) || self.hot(&x);
+            k.fill(b, 9.0, if on { tint(0.2) } else { th::ink(0.05) });
+            if hot {
+                k.fill(b, 9.0, th::ink(0.06));
+            }
+            if on {
+                let line = xywh(b.left + 12.0, b.bottom - 3.0, b.right - b.left - 24.0, 2.5);
+                k.fill(line, 1.0, th::accent(1.0));
+            }
+            let close = w > 76.0 && (on || hot);
+            let name = self.folder_name(path);
+            let right = b.right - if close { 28.0 } else { 8.0 };
+            let (weight, c) = if on {
+                (Weight::Bold, th::text(1.0))
+            } else {
+                (Weight::Normal, th::soft(1.0))
+            };
+            let t = rect(b.left + 11.0, b.top, right, b.bottom);
+            k.text(&name, 13.0, weight, Align::Left, t, c);
+            self.hit_area(b, a);
+            if close {
+                let c = xywh(b.right - 27.0, b.top + 3.0, 24.0, 24.0);
+                self.icon_button(c, icons::CLOSE, 11.0, true, x);
+            }
+        }
+        let plus = xywh(r.left + v.len() as f32 * w, r.top, 30.0, r.bottom - r.top);
+        self.icon_button(plus, icons::ADD, 14.0, true, Act::TabNew(i));
+    }
+
+    /// Its name, or the one of the sidebar.
+    fn folder_name(&self, path: &Path) -> String {
+        let place = self.places.iter().find(|p| model::same_path(&p.2, path));
+        let last = || model::crumbs(path).pop().map(|c| c.0).unwrap_or_default();
+        place.map_or_else(last, |p| p.0.to_string())
+    }
+
+    /// What the search or the sizes are doing, under the title. Says whether it
+    /// is there.
+    fn status(&mut self, i: usize, r: Rect, shown: &[Entry]) -> bool {
+        let p = &self.panes[i];
+        let (pills, text): (Vec<(&str, Act, bool)>, String) = if let Some(w) = &p.weigh {
+            let total = w.of(&p.path);
+            let mut parts = vec![format!(
+                "En total {}",
+                model::size_text(total.unwrap_or_default())
+            )];
+            if w.leash.is_some() {
+                parts = vec!["Calculando…".into()];
+                if let Some(t) = total {
+                    parts.push(format!("{} hasta ahora", model::size_text(t)));
+                }
+            } else {
+                let seen: u64 = shown.iter().map(|e| e.size).sum();
+                let rest = total.unwrap_or(0).saturating_sub(seen);
+                if rest > 0 {
+                    parts.push(format!("{} en ocultos", model::size_text(rest)));
+                }
+                if w.unread > 0 {
+                    let n = model::count_text(w.unread, "carpeta", "carpetas");
+                    parts.push(format!("{n} sin permiso para mirar"));
+                }
+            }
+            (
+                vec![("Dejar de medir", Act::WeighEnd(i), false)],
+                parts.join(" · "),
+            )
+        } else if !p.query.text().trim().is_empty() {
+            let n = model::count_text(shown.len(), "encontrado", "encontrados");
+            let text = match &p.hunt {
+                Some(h) if h.leash.is_some() => format!("Buscando… {n}"),
+                Some(h) if h.cut => format!("{n}. Hay más: escribe algo más del nombre"),
+                None if p.everywhere => "Escribe al menos dos letras".into(),
+                _ => n,
+            };
+            let all = p.everywhere;
+            (
+                vec![
+                    (
+                        "Esta carpeta y las de dentro",
+                        Act::Everywhere(i, false),
+                        !all,
+                    ),
+                    ("Todo el PC", Act::Everywhere(i, true), all),
+                ],
+                text,
+            )
+        } else if self.sort().0 == Sort::Size && shown.iter().any(Entry::is_dir) {
+            let a = Act::Weigh(i);
+            (
+                vec![("Medir también las carpetas", a, false)],
+                String::new(),
+            )
+        } else {
+            return false;
+        };
+        let mut x = r.left;
+        for (label, a, on) in pills {
+            let w = self.kit.width(label, 13.0, Weight::Medium) + 24.0;
+            self.pill(xywh(x, r.top, w, r.bottom - r.top), label, None, on, a);
+            x += w + 6.0;
+        }
+        let t = rect(x + 8.0, r.top, r.right, r.bottom);
+        let c = th::soft(1.0);
+        self.kit
+            .text(&text, 13.0, Weight::Normal, Align::Left, t, c);
+        true
+    }
+
     fn pane_card(&mut self, i: usize, r: Rect, foot: f32, now: &Local) {
         let k = self.kit.clone();
         k.fill(r, 16.0, card());
@@ -698,16 +835,14 @@ impl App {
             k.stroke(r, 16.0, 2.0, th::accent(0.8));
         }
         self.hit_area(r, Act::Blank(i));
+        let mut r = r;
+        if self.panes[i].tabs.len() > 1 {
+            let t = rect(r.left + 14.0, r.top + 10.0, r.right - 12.0, r.top + 40.0);
+            self.tab_strip(i, t);
+            r.top += 32.0;
+        }
         let shown = std::mem::take(&mut self.panes[i].shown);
-        let title = model::crumbs(&self.panes[i].path)
-            .pop()
-            .map(|c| c.0)
-            .unwrap_or_default();
-        let name = self
-            .places
-            .iter()
-            .find(|p| model::same_path(&p.2, &self.panes[i].path))
-            .map_or(title, |p| p.0.to_string());
+        let name = self.folder_name(&self.panes[i].path);
         let dirs = shown.iter().filter(|e| e.is_dir()).count();
         let mut parts = Vec::new();
         if dirs > 0 {
@@ -721,13 +856,14 @@ impl App {
         let full = k.width(&name, 24.0, Weight::Bold);
         // One button per order if they fit; if not, one that opens them.
         let (by, rev) = self.sort();
-        let label = |s: Sort| match s == by {
+        let weighing = self.panes[i].weigh.is_some();
+        let label = |s: Sort| match s == by && !weighing {
             true => format!("{} {}", s.label(), s.arrow(rev)),
             false => s.label().to_string(),
         };
         let mut orders: Vec<(String, Act, bool)> = Sort::ALL
             .iter()
-            .map(|s| (label(s.0), Act::SortBy(s.0), s.0 == by))
+            .map(|s| (label(s.0), Act::SortBy(s.0), s.0 == by && !weighing))
             .collect();
         let wide_of = |t: &str| k.width(t, 13.0, Weight::Medium) + 24.0;
         let sum = |v: &[(String, Act, bool)]| v.iter().map(|o| wide_of(&o.0) + 6.0).sum::<f32>();
@@ -764,16 +900,26 @@ impl App {
             th::soft(1.0),
         );
 
-        let list = self.set.vista == "lista";
+        let list = self.set.vista == "lista" || weighing;
         let mut view = rect(
             r.left + 16.0,
             r.top + 62.0,
             r.right - 16.0,
             r.bottom - foot - 6.0,
         );
+        let strip = xywh(
+            view.left + 8.0,
+            view.top - 4.0,
+            view.right - view.left - 16.0,
+            30.0,
+        );
+        if self.status(i, strip, &shown) {
+            view.top += 36.0;
+        }
         let wide = view.right - view.left > 480.0;
         if list {
             self.columns(
+                weighing,
                 rect(view.left, view.top - 4.0, view.right, view.top + 22.0),
                 wide,
             );
@@ -806,7 +952,13 @@ impl App {
             let text = match &self.panes[i].error {
                 Some(e) => e.clone(),
                 None if !self.panes[i].query.is_empty() => {
-                    "Nada con ese nombre en esta carpeta.".into()
+                    let p = &self.panes[i];
+                    match &p.hunt {
+                        Some(h) if h.leash.is_some() => "Buscando…".into(),
+                        None => "Nada con ese nombre en esta carpeta.".into(),
+                        _ if p.everywhere => "Nada con ese nombre en todo el PC.".into(),
+                        _ => "Nada con ese nombre aquí ni en las carpetas de dentro.".into(),
+                    }
                 }
                 None => "Esta carpeta está vacía.".into(),
             };
@@ -820,6 +972,11 @@ impl App {
             );
         }
 
+        // Everything's size, to draw how much of it each one is.
+        let whole = self.panes[i].weigh.as_ref().map(|w| {
+            let seen: u64 = shown.iter().map(|e| e.size).sum();
+            w.of(&self.panes[i].path).unwrap_or(0).max(seen)
+        });
         let mut boxes = Vec::new();
         k.clip(view, || {
             for (s, (_, title)) in self.panes[i].sections.iter().enumerate() {
@@ -849,7 +1006,7 @@ impl App {
                 let hot = self.hot(&Act::Item(i, j));
                 let on = self.panes[i].sel.items.contains(&j);
                 if list {
-                    self.row(&shown[j], c, on, hot, wide, now);
+                    self.row(i, &shown[j], c, (on, hot, wide), whole, now);
                 } else {
                     self.cell(i, &shown[j], c, on, hot, now);
                 }
@@ -911,7 +1068,7 @@ impl App {
         self.panes[i].shown = shown;
     }
 
-    fn columns(&mut self, r: Rect, wide: bool) {
+    fn columns(&mut self, weighing: bool, r: Rect, wide: bool) {
         let k = self.kit.clone();
         let (by, rev) = self.sort();
         let w = r.right - r.left;
@@ -930,11 +1087,16 @@ impl App {
         for &(name, s, x, cw, align) in cols {
             let c = xywh(r.left + x * w, r.top, cw * w, r.bottom - r.top);
             let a = Act::SortBy(s);
-            let label = match by == s {
+            let name = if weighing && s == Sort::Date {
+                "Cuánto del total"
+            } else {
+                name
+            };
+            let label = match by == s && !weighing {
                 true => format!("{name} {}", s.arrow(rev)),
                 false => name.to_string(),
             };
-            let hot = self.hot(&a) || by == s;
+            let hot = self.hot(&a) || (by == s && !weighing);
             k.text(
                 &label,
                 12.0,
@@ -943,11 +1105,22 @@ impl App {
                 inset_x(c, 10.0),
                 if hot { th::text(1.0) } else { th::soft(1.0) },
             );
-            self.hit_area(c, a);
+            if !weighing {
+                self.hit_area(c, a);
+            }
         }
     }
 
-    fn row(&mut self, e: &Entry, r: Rect, on: bool, hot: bool, wide: bool, now: &Local) {
+    /// A line of the list; `whole` is the size of everything, when it is shown.
+    fn row(
+        &mut self,
+        pane: usize,
+        e: &Entry,
+        r: Rect,
+        (on, hot, wide): (bool, bool, bool),
+        whole: Option<u64>,
+        now: &Local,
+    ) {
         let k = self.kit.clone();
         let b = rect(r.left, r.top + 1.0, r.right, r.bottom - 1.0);
         if on {
@@ -971,14 +1144,43 @@ impl App {
         let name_w = if wide { 0.52 } else { 0.7 } * w;
         let t = rect(r.left + 42.0, r.top, r.left + name_w - 8.0, r.bottom);
         k.text(&e.name, 14.0, Weight::Medium, Align::Left, t, th::text(1.0));
-        if wide {
+        if let Some(place) = self.place_of(pane, e) {
+            let x = t.left + k.width(&e.name, 14.0, Weight::Medium) + 10.0;
+            if t.right - x > 40.0 {
+                let t = rect(x, t.top, t.right, t.bottom);
+                let c = th::soft(1.0);
+                k.text(&place, 12.0, Weight::Normal, Align::Left, t, c);
+            }
+        }
+        if let Some(whole) = whole
+            && wide
+        {
+            let part = e.size as f32 / whole.max(1) as f32;
+            let x = r.left + 0.52 * w + 10.0;
+            let bar = xywh(x, r.top + 16.0, 0.28 * w - 62.0, 8.0);
+            k.fill(bar, 4.0, th::ink(0.10));
+            if e.size > 0 {
+                let long = ((bar.right - bar.left) * part).max(4.0);
+                k.fill(xywh(x, bar.top, long, 8.0), 4.0, th::accent(1.0));
+            }
+            let t = xywh(bar.right + 8.0, r.top, 44.0, ROW);
+            let text = match part * 100.0 {
+                p if p < 1.0 && e.size > 0 => "<1 %".to_string(),
+                p => format!("{p:.0} %"),
+            };
+            k.text(&text, 12.0, Weight::Normal, Align::Left, t, th::soft(1.0));
+        } else if wide {
             let d = xywh(r.left + 0.52 * w + 10.0, r.top, 0.28 * w - 14.0, ROW);
             let date = shell::date_text(e.modified, now);
             k.text(&date, 13.0, Weight::Normal, Align::Left, d, th::soft(1.0));
         }
-        if !e.is_dir() {
+        if !e.is_dir() || whole.is_some() {
             let s = rect(r.left + 0.7 * w, r.top, r.right - 10.0, r.bottom);
-            let size = model::size_text(e.size);
+            let sized = self.panes[pane].weigh.as_ref();
+            let size = match sized.filter(|_| e.is_dir()).map(|w| w.of(&e.path)) {
+                Some(None) => "…".into(),
+                _ => model::size_text(e.size),
+            };
             k.text(&size, 13.0, Weight::Normal, Align::Right, s, th::soft(1.0));
         }
     }
@@ -1011,6 +1213,9 @@ impl App {
         } else {
             small
         };
+        let place = self.place_of(pane, e);
+        let far = place.is_some();
+        let small = place.unwrap_or(small);
         let renaming = self
             .rename
             .as_ref()
@@ -1023,7 +1228,8 @@ impl App {
         let (left, w) = (r.left + 8.0, r.right - r.left - 16.0);
         let (bold, c) = (Weight::Medium, th::text(1.0));
         // A long name takes the line of the details, which are in the panel too.
-        if k.width(&e.name, size, bold) > w {
+        // Where a result is matters more.
+        if k.width(&e.name, size, bold) > w && !far {
             k.two_lines(&e.name, size, bold, xywh(left, y, w, 38.0), c);
         } else {
             k.text(
@@ -1221,6 +1427,9 @@ impl App {
                     if e.kind == Kind::Video {
                         self.hit_area(art, Act::PlayItem);
                     }
+                    rows.push(("Tamaño", model::size_text(e.size)));
+                }
+                if e.is_dir() && e.size > 0 {
                     rows.push(("Tamaño", model::size_text(e.size)));
                 }
                 rows.push(("Modificado", shell::date_text(e.modified, now)));
@@ -1468,7 +1677,109 @@ impl App {
             }
             Panel::FolderLook(path) => self.folder_look_panel(path, w, h, base),
             Panel::Install => self.install_panel(w, h, base),
+            Panel::Many(m) => self.many_panel(m, w, h, base),
         }
+    }
+
+    /// The new names of several files, next to the ones they have.
+    fn many_panel(&mut self, mut m: Box<Many>, w: f32, h: f32, base: impl Fn(Rect)) {
+        let k = self.kit.clone();
+        let (pw, ph) = ((w - 24.0).min(660.0), (h - 16.0).min(540.0));
+        let r = xywh((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
+        k.fill(rect(0.0, 0.0, w, h), 0.0, color(0.0, 0.0, 0.0, 0.35));
+        base(r);
+        self.hit_area(r, Act::Inert);
+        let (x, right) = (r.left + 20.0, r.right - 20.0);
+        let text = |s: &str, size, weight, align, r: Rect, c: Color| {
+            k.text(s, size, weight, align, r, c);
+        };
+        let (soft, ink) = (th::soft(1.0), th::text(1.0));
+        let title = format!("Cambiar el nombre de {} elementos", m.old.len());
+        let t = rect(x, r.top + 14.0, right, r.top + 40.0);
+        text(&title, 16.0, Weight::Bold, Align::Left, t, ink);
+        let mut px = x;
+        for (mode, label) in Mode::ALL {
+            let pw = k.width(label, 13.0, Weight::Medium) + 24.0;
+            let b = xywh(px, r.top + 50.0, pw, 34.0);
+            self.pill(b, label, None, m.mode == mode, Act::ManyMode(mode));
+            px += pw + 8.0;
+        }
+        let half = (right - x - 12.0) / 2.0;
+        for (i, label) in m.mode.fields().into_iter().enumerate() {
+            let x = x + i as f32 * (half + 12.0);
+            let t = xywh(x, r.top + 94.0, half, 18.0);
+            text(label, 12.0, Weight::Normal, Align::Left, t, soft);
+            let b = xywh(x, r.top + 114.0, half, 34.0);
+            m.boxes[i] = b;
+            let on = m.focus == i;
+            k.fill(b, 8.0, th::ink(0.06));
+            let line = if on { th::accent(1.0) } else { th::ink(0.16) };
+            k.stroke(b, 8.0, if on { 1.5 } else { 1.0 }, line);
+            let t = rect(b.left + 8.0, b.top, b.right - 8.0, b.bottom);
+            self.edit_text(&m.fields[i], t, on);
+            self.hit_area(b, Act::ManyField(i));
+        }
+        // Only the ones that show are drawn.
+        let view = rect(x, r.top + 160.0, right, r.bottom - 66.0);
+        let vh = view.bottom - view.top;
+        let total = m.old.len() as f32 * 28.0;
+        m.scroll = m.scroll.min(total - vh).max(0.0);
+        let first = (m.scroll / 28.0) as usize;
+        k.fill(view, 10.0, th::ink(0.04));
+        k.clip(view, || {
+            for i in first..m.old.len().min(first + (vh / 28.0) as usize + 2) {
+                let y = view.top + i as f32 * 28.0 - m.scroll;
+                let mid = (view.left + view.right) / 2.0;
+                let old = Many::name(&m.old[i]);
+                let same = old == m.new[i];
+                let t = rect(view.left + 10.0, y, mid - 18.0, y + 28.0);
+                text(&old, 13.0, Weight::Normal, Align::Left, t, soft);
+                let t = rect(mid - 16.0, y, mid + 8.0, y + 28.0);
+                text("→", 13.0, Weight::Normal, Align::Center, t, soft);
+                let mut t = rect(mid + 14.0, y, view.right - 14.0, y + 28.0);
+                if let Some(bad) = m.bad[i] {
+                    let bw = k.width(bad, 12.0, Weight::Bold) + 2.0;
+                    let b = rect(t.right - bw, y, t.right, y + 28.0);
+                    text(bad, 12.0, Weight::Bold, Align::Left, b, th::bad(1.0));
+                    t.right -= bw + 8.0;
+                }
+                let (weight, c) = if same {
+                    (Weight::Normal, soft)
+                } else {
+                    (Weight::Medium, ink)
+                };
+                text(&m.new[i], 13.0, weight, Align::Left, t, c);
+            }
+        });
+        if total > vh {
+            let bar = (vh * vh / total).max(24.0);
+            let y = view.top + (vh - bar) * m.scroll / (total - vh);
+            k.fill(xywh(view.right - 6.0, y, 4.0, bar), 2.0, th::ink(0.3));
+        }
+        let y = r.bottom - 54.0;
+        let (n, wrong) = (m.changes(), m.bad.iter().flatten().count());
+        let note = match (wrong, n) {
+            (0, 0) => "Escribe arriba y mira cómo quedan".into(),
+            (0, _) => "Se puede deshacer con Ctrl+Z".into(),
+            _ => model::count_text(wrong, "nombre por arreglar", "nombres por arreglar"),
+        };
+        let t = rect(x, y, right - 300.0, y + 40.0);
+        text(&note, 13.0, Weight::Normal, Align::Left, t, soft);
+        let b = xywh(right - 180.0, y, 180.0, 40.0);
+        let label = match n {
+            0 => "Cambiar nombres".to_string(),
+            n => format!("Cambiar {}", model::count_text(n, "nombre", "nombres")),
+        };
+        if m.ready() {
+            self.button(b, &label, true, Act::ManyApply);
+        } else {
+            k.fill(b, 11.0, th::ink(0.05));
+            let c = th::faint(1.0);
+            text(&label, 14.0, Weight::Bold, Align::Center, b, c);
+        }
+        let b = xywh(right - 290.0, y, 100.0, 40.0);
+        self.button(b, "Cancelar", false, Act::Dismiss);
+        self.panel = Panel::Many(m);
     }
 
     fn install_panel(&mut self, w: f32, h: f32, base: impl Fn(Rect)) {

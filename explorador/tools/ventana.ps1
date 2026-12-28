@@ -57,10 +57,18 @@ Check ([System.Windows.Forms.Clipboard]::GetImage().Width -eq 640) "la imagen pe
 [System.Windows.Forms.SendKeys]::SendWait(" "); Start-Sleep -Milliseconds 400
 
 # Drag the text into the folder.
-Move-To ($c + 2 * $step) $y; Button 2
-foreach ($i in 1..20) { Move-To ($c + 2 * $step - $i * $step / 10) ($y + ($i % 2)) }
-Start-Sleep -Milliseconds 300; Shot "22-arrastrar"; Button 4
-Start-Sleep 2
+function Drag-Text {
+  Move-To ($c + 2 * $step) $y; Button 2
+  foreach ($i in 1..20) { Move-To ($c + 2 * $step - $i * $step / 10) ($y + ($i % 2)) }
+  Start-Sleep -Milliseconds 300; Shot "22-arrastrar"; Button 4
+  Start-Sleep 2
+}
+Drag-Text
+Check (Test-Path "$dir/Destino/guion.txt") "arrastrar mueve"
+[System.Windows.Forms.SendKeys]::SendWait("^z"); Start-Sleep 2
+Shot "22b-deshecho"
+Check ((Test-Path "$dir/guion.txt") -and -not (Test-Path "$dir/Destino/guion.txt")) "Ctrl+Z lo devuelve"
+Drag-Text
 Check (Test-Path "$dir/Destino/guion.txt") "arrastrar a una carpeta mueve el archivo"
 Check (-not (Test-Path "$dir/guion.txt")) "el archivo movido no queda repetido"
 
@@ -70,6 +78,8 @@ Check ($q.WaitForExit(5000)) "una segunda copia no se queda abierta"
 Start-Sleep 1
 [U]::ShowWindow($h, 3) | Out-Null; Start-Sleep 1
 Shot "23-maximizada"
+# That folder came in a new tab: the files are a bit lower from now on.
+$y += 32
 [U]::ShowWindow($h, 9) | Out-Null; Start-Sleep 5
 
 # A video and a song in the quick view.
@@ -127,6 +137,29 @@ Check (-not (Get-ChildItem "$dir/Destino" -Force -Filter ".sharkfiles*")) "no de
 Menu-Item 159; Button 2; Button 4; Start-Sleep 3
 Check ((Get-Content "$dir/Destino/muestra/guion.txt") -eq "La del zip") "extrae en su carpeta"
 Shot "23k-extraido"
+Start-Sleep 3
+
+# A USB drive, made with a disk in a file: it appears on its own and leaves with its button.
+$vhd = "$env:TEMP\sharkfiles.vhd"; Remove-Item $vhd -Force -ErrorAction SilentlyContinue
+@"
+create vdisk file="$vhd" maximum=64 type=expandable
+select vdisk file="$vhd"
+attach vdisk
+create partition primary
+format fs=fat32 label=CLIPS quick
+assign letter=V
+"@ | Set-Content "$env:TEMP/usb.txt"
+diskpart /s "$env:TEMP/usb.txt" | Select-Object -Last 2
+Start-Sleep 4; Check (Test-Path "V:\") "la memoria de prueba está puesta"
+[U]::SetForegroundWindow($h) | Out-Null; Start-Sleep 1
+Shot "23l-memoria-conectada"
+$q = Start-Process $Exe -ArgumentList "V:\" -PassThru; $q.WaitForExit(5000) | Out-Null
+Start-Sleep 2; Shot "23m-dentro-de-la-memoria"
+# Its button, in the last row of the side.
+Move-To (10 + 193) (10 + 654); Button 2; Button 4; Start-Sleep 8
+Shot "23n-memoria-expulsada"
+Check (-not (Test-Path "V:\")) "el botón la expulsa"
+Remove-Item $vhd -Force -ErrorAction SilentlyContinue
 Start-Sleep 3
 
 $p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds
