@@ -131,7 +131,6 @@ $link = Join-Path ([Environment]::GetFolderPath("Programs")) "SharkFiles.lnk"
 $down = "$dir/Descargado.exe"; Copy-Item $Exe $down
 Set-Content "$data/ajustes.toml" "ventana = [10, 10, 970, 690]"
 $p = Start-Process $down -PassThru; Start-Sleep 3
-Get-Process explorer | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 $p.Refresh(); [U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1
 Shot "30-primera-vez"
 Move-To (10 + 485 + 110) (10 + 345 + 126); Button 2; Button 4
