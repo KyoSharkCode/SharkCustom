@@ -3,17 +3,18 @@
 //! (or, for the note, once a day when the drawer opens). Nothing stays running.
 
 use anthropic::types::beta::messages::{
-    BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam, BetaOutputConfig,
-    BetaStopReason, MessageCreateParams,
+    BetaEffortLevel, BetaJsonOutputFormat, BetaMessageParam, BetaOutputConfig, BetaStopReason,
+    MessageCreateParams,
 };
 use anthropic::{ApiErrorKind, CallError, Client};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-/// Opus 5.6 needs the account's standard 30-day data retention (the default).
-const MODEL: &str = "claude-opus-5-6";
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// Both tasks are short (read a date, write one line), so the small model does them,
+/// at a fraction of the cost: the API balance is the person's own. Haiku has no
+/// server-side fallback, so a declined request just shows a note.
+const MODEL: &str = "claude-haiku-5-5";
 
 pub type Slot = Arc<Mutex<Option<Result<String, String>>>>;
 
@@ -83,9 +84,6 @@ fn base(
     MessageCreateParams::new(MODEL, [BetaMessageParam::user(user)], max_tokens)
         .system(system.to_string())
         .output_config(BetaOutputConfig::new().effort(effort))
-        // If Claude declines, the API retries on a fallback model by itself.
-        .add_beta(FALLBACK_BETA)
-        .fallbacks(BetaFallbacksParam::Default)
 }
 
 /// The calendar's AI bar: turns what was typed into a JSON proposal (see `events`).
