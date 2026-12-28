@@ -1096,7 +1096,7 @@ mod app {
             let open = self.panel.as_ref().is_some_and(|t| t.is_open());
             if bar::TRAY_OPEN.swap(open, Ordering::Relaxed) != open {
                 let ctx = self.ctx();
-                for b in self.bars.iter().filter(|b| b.primary) {
+                for b in self.bars.iter().filter(|b| b.foot()) {
                     b.draw(&ctx);
                 }
                 self.refresh_pill();
@@ -1800,7 +1800,7 @@ mod app {
                 p.update(&self.gfx, &icons);
             }
             let ctx = self.ctx();
-            for b in self.bars.iter().filter(|b| b.primary && b.is_awake()) {
+            for b in self.bars.iter().filter(|b| b.foot() && b.is_awake()) {
                 b.draw(&ctx);
             }
             if let Some(i) = &mut self.island {

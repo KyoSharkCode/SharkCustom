@@ -65,16 +65,9 @@ impl CalPanel {
         let t = unsafe { GetLocalTime() };
         self.shown = (t.wYear as i32, t.wMonth as u32);
         let (w, h) = ((W * scale).round() as i32, (H * scale).round() as i32);
+        let (x, y) = crate::winutil::beside(left, bottom, w, h);
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                left,
-                bottom - h,
-                w,
-                h,
-                SWP_NOACTIVATE,
-            );
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
         match gfx.surface(self.hwnd, w as u32, h as u32) {
             Ok(s) => {

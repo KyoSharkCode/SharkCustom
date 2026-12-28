@@ -73,7 +73,8 @@ pub fn edge_shared(m: &MonInfo, all: &[MonInfo], edge: Edge) -> bool {
 }
 
 /// Automatic choice: main monitor visible on the preferred edge; tablets without a bar;
-/// the rest hidden on their first outer edge (left, then right, then bottom).
+/// the rest visible too, on their first outer edge (left, then right, then bottom).
+/// Only a monitor with no outer edge at all gets the hidden bar with a tab.
 pub fn auto_layout(mons: &[MonInfo], main_edge: Edge) -> Vec<(Mode, Edge)> {
     mons.iter()
         .map(|m| {
@@ -85,7 +86,7 @@ pub fn auto_layout(mons: &[MonInfo], main_edge: Edge) -> Vec<(Mode, Edge)> {
                 [Edge::Left, Edge::Right, Edge::Bottom]
                     .into_iter()
                     .find(|e| !edge_shared(m, mons, *e))
-                    .map(|e| (Mode::Hidden, e))
+                    .map(|e| (Mode::Visible, e))
                     .unwrap_or((Mode::Off, Edge::Left))
             }
         })
@@ -118,12 +119,12 @@ mod tests {
         let l = auto_layout(&mons, Edge::Left);
         assert_eq!(
             l[0],
-            (Mode::Hidden, Edge::Right),
+            (Mode::Visible, Edge::Right),
             "right monitor uses its outer edge"
         );
         assert_eq!(
             l[1],
-            (Mode::Hidden, Edge::Left),
+            (Mode::Visible, Edge::Left),
             "portrait monitor keeps the left edge"
         );
         assert_eq!(

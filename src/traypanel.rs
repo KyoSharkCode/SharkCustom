@@ -88,7 +88,7 @@ impl TrayPanel {
         let (w, h) = self.size();
         let (x, y) = match self.anchor {
             Anchor::Below { right, top } => (right - w, top),
-            Anchor::Beside { left, bottom } => (left, bottom - h),
+            Anchor::Beside { left, bottom } => crate::winutil::beside(left, bottom, w, h),
         };
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
