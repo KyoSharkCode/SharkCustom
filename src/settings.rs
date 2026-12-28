@@ -49,6 +49,9 @@ pub enum Act {
     ChipRemove(Key, usize),
     ChipAdd(Key, Add),
     Autostart,
+    /// Paste the Claude API key from the clipboard / forget it.
+    KeyPaste,
+    KeyClear,
     /// Choose a picture for the launcher icon: (style key, picture key).
     PickLogo(Key, Key),
     Monitor(usize),
@@ -227,6 +230,8 @@ impl Settings {
                     | Act::Section(_)
                     | Act::OpenFolder
                     | Act::Restore
+                    | Act::KeyPaste
+                    | Act::KeyClear
                     | Act::ChipAdd(..)
                     | Act::ChipRemove(..)
                     | Act::Monitor(_)
@@ -608,6 +613,36 @@ impl Settings {
                         _ => Act::Autostart,
                     };
                     hits.push((rect(x0, y, x1, y + h), act));
+                    y += h + p(6.0);
+                }
+                Kind::ApiKey => {
+                    let saved = crate::secret::has_key();
+                    let h = p(ROW_H + 8.0);
+                    let label = if saved { "Quitar" } else { "Pegar" };
+                    let act = if saved { Act::KeyClear } else { Act::KeyPaste };
+                    let bw = gfx.text_width(label, &center_f) + p(28.0);
+                    let state = if saved { "Guardada" } else { "Sin clave" };
+                    let sw = gfx.text_width(state, &small_f) + p(12.0);
+                    row_frame(y, h, bw + sw, r.label, r.hint);
+                    let cy = y + h / 2.0;
+                    let br = rect(x1 - p(16.0) - bw, cy - p(15.0), x1 - p(16.0), cy + p(15.0));
+                    if saved {
+                        if hovered(&act) {
+                            fill(br, p(8.0), &hov);
+                        }
+                        stroke(br, p(8.0), &border);
+                        text(label, &center_f, br, &fg);
+                    } else {
+                        fill(br, p(8.0), &accent);
+                        text(label, &center_f, br, &gfx.brush(th::on_accent(1.0))?);
+                    }
+                    text(
+                        state,
+                        &small_f,
+                        rect(br.left - sw, y, br.left - p(4.0), y + h),
+                        if saved { &accent } else { &soft },
+                    );
+                    hits.push((br, act));
                     y += h + p(6.0);
                 }
                 Kind::Logo(style_key, image_key) => {

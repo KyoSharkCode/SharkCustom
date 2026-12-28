@@ -724,6 +724,32 @@ mod app {
                     self.save_setting(&["monitores", &name], field, &Value::Str(value.to_string()));
                 }
                 S::OpenFolder => shell_open(&config::data_dir().to_string_lossy()),
+                S::KeyPaste => {
+                    let pasted = crate::winutil::paste_text().unwrap_or_default();
+                    let (msg, error) = if !crate::secret::plausible(&pasted) {
+                        (
+                            "En el portapapeles no hay una clave de Claude (empieza por sk-ant-).",
+                            true,
+                        )
+                    } else if crate::secret::save(&pasted) {
+                        crate::winutil::clear_clipboard();
+                        crate::log!("Clave de Claude guardada (cifrada)");
+                        ("Clave guardada y borrada del portapapeles", false)
+                    } else {
+                        ("No pude guardar la clave", true)
+                    };
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, msg, error);
+                    }
+                }
+                S::KeyClear => {
+                    crate::secret::clear();
+                    let _ = std::fs::remove_file(config::data_dir().join("dato_del_dia.txt"));
+                    crate::log!("Clave de Claude quitada");
+                    if let Some(s) = &mut self.settings {
+                        s.set_status(&self.gfx, "Clave quitada de este PC", false);
+                    }
+                }
             }
         }
 

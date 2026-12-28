@@ -93,6 +93,8 @@ pub enum Kind {
     Logo(Key, Key),
     /// Start with Windows (registry, not config.toml).
     Autostart,
+    /// The Claude API key (encrypted by Windows, never in config.toml).
+    ApiKey,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -147,6 +149,12 @@ pub fn rows(section: Section) -> Vec<Row> {
                 "Reloj de 12 horas",
                 "1:05 p. m. en vez de 13:05.",
                 Toggle(k("apariencia", "reloj_12_horas")),
+            ),
+            row(
+                "Clave de Claude (IA)",
+                "Para la barra ✨ del calendario y el dato del día. Cópiala y pulsa «Pegar»: \
+                 se guarda cifrada por Windows solo en este PC y se borra del portapapeles.",
+                ApiKey,
             ),
         ],
         Section::Appearance => vec![
@@ -404,7 +412,7 @@ mod tests {
                         assert!(read(&cfg, b).is_some());
                         a
                     }
-                    Kind::Autostart => continue,
+                    Kind::Autostart | Kind::ApiKey => continue,
                 };
                 assert!(read(&cfg, key).is_some(), "{key:?}");
                 // The key is in the default file, under its section.
