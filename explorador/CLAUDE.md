@@ -5,6 +5,7 @@ Explorador de archivos propio de Kyo, compañero de SharkCustom. Crate independi
 ## Reglas
 - Los archivos de Kyo son sagrados: copiar, mover, renombrar y borrar solo con `IFileOperation` (`ops.rs`), que pregunta antes de reemplazar; borrar es siempre a la papelera. Nunca `std::fs::rename` ni `remove_*`.
 - El registro no escribe nombres ni contenidos de archivos.
+- Video y audio en la vista rápida (`media.rs`): Media Foundation, creado al dar a reproducir y liberado al cerrar. El video va en una capa bajo la ventana (DirectComposition) y `paint.rs` deja un hueco; no se redibuja por fotograma. `mfplat.dll` se carga solo al reproducir.
 - La app se instala sola (`install.rs`), sin instalador aparte: al abrirla por primera vez pregunta y deja una copia fija en `%LOCALAPPDATA%\KyoSumiVT\SharkFiles`, el acceso del menú Inicio y la entrada en las apps instaladas de Windows (`--desinstalar`). Abrir un .exe más nuevo actualiza la copia. Solo para el usuario actual.
 - Abrir carpetas y Win+E (`default.rs`) es opcional, solo en HKCU y se deshace con el mismo interruptor. El registro apunta a una copia fija en `%LOCALAPPDATA%\KyoSumiVT\SharkFiles`, no al .exe descargado.
 - Nada se señala solo con color: los colores llevan su nombre y las carpetas, símbolo.

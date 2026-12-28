@@ -28,6 +28,8 @@ mod install;
 #[cfg(windows)]
 mod kit;
 #[cfg(windows)]
+mod media;
+#[cfg(windows)]
 mod ops;
 #[cfg(windows)]
 mod paint;

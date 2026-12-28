@@ -72,6 +72,43 @@ Start-Sleep 1
 Shot "23-maximizada"
 [U]::ShowWindow($h, 9) | Out-Null; Start-Sleep 5
 
+# A video and a song in the quick view.
+function Area {
+  $m = New-Object System.Drawing.Bitmap 120, 120
+  [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(435, 180, 0, 0, $m.Size)
+  $s = New-Object System.IO.MemoryStream; $m.Save($s, [System.Drawing.Imaging.ImageFormat]::Bmp)
+  [Convert]::ToBase64String([System.Security.Cryptography.SHA256]::HashData($s.ToArray()))
+}
+function Key($k) { [System.Windows.Forms.SendKeys]::SendWait($k) }
+function Free($f) { try { [IO.File]::Open($f, "Open", "ReadWrite", "None").Close(); $true } catch { $false } }
+$mp4 = "$dir\Destino\prueba.mp4"; $wav = "$dir\Destino\tono.wav"
+Copy-Item "$PSScriptRoot/prueba.mp4" $mp4
+$n = 64000
+$b = New-Object System.IO.BinaryWriter ([IO.File]::Create($wav))
+$b.Write([Text.Encoding]::ASCII.GetBytes("RIFF")); $b.Write([int](36 + $n)); $b.Write([Text.Encoding]::ASCII.GetBytes("WAVEfmt "))
+$b.Write([int]16); $b.Write([int16]1); $b.Write([int16]1); $b.Write([int]8000); $b.Write([int]8000); $b.Write([int16]1); $b.Write([int16]8)
+$b.Write([Text.Encoding]::ASCII.GetBytes("data")); $b.Write([int]$n)
+$b.Write([byte[]](0..($n - 1) | ForEach-Object { 128 + ($_ % 20) }))
+$b.Close(); Start-Sleep 2
+[U]::SetForegroundWindow($h) | Out-Null
+Move-To ($c + $step) $y; Button 2; Button 4; Start-Sleep -Milliseconds 300
+Key " "; Start-Sleep 2; Shot "23b-video-sin-empezar"
+Move-To 495 240; Button 2; Button 4; Start-Sleep 3
+Shot "23c-video"
+$one = Area; Start-Sleep -Milliseconds 700; $two = Area
+Check ($one -ne $two) "el video se mueve"
+Key "p"; Start-Sleep 1; $one = Area; Start-Sleep -Milliseconds 700; $two = Area
+Check ($one -eq $two) "la P lo pausa"
+Key "+{RIGHT}"; Start-Sleep 1; Shot "23d-video-en-pausa"
+Check ((Area) -ne $two) "se puede adelantar en pausa"
+Key " "; Start-Sleep 1; Shot "23e-cerrado"
+Check (Free $mp4) "al cerrar la vista, el video queda libre"
+Move-To ($c + 2 * $step) $y; Button 2; Button 4; Start-Sleep -Milliseconds 300
+Key " "; Start-Sleep 1; Key "p"; Start-Sleep 2; Shot "23f-audio"
+Key " "; Start-Sleep 1
+Check (Free $wav) "al cerrar la vista, el audio queda libre"
+Start-Sleep 3
+
 $p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds
 Start-Sleep 10
 $p.Refresh(); $b = $p.TotalProcessorTime.TotalMilliseconds

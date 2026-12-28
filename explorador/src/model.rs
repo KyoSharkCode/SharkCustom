@@ -31,6 +31,11 @@ impl Kind {
             Kind::Other => "Archivo",
         }
     }
+
+    /// Whether the quick view can play it.
+    pub fn plays(self) -> bool {
+        matches!(self, Kind::Video | Kind::Audio)
+    }
 }
 
 pub fn extension(name: &str) -> String {
@@ -167,6 +172,21 @@ pub fn size_text(bytes: u64) -> String {
         format!("{v:.1} {}", U[u]).replace('.', ",")
     } else {
         format!("{v:.0} {}", U[u])
+    }
+}
+
+/// "0:07", "12:30" or "1:02:03".
+pub fn time_text(seconds: f64) -> String {
+    let s = if seconds.is_finite() {
+        seconds as u64
+    } else {
+        0
+    };
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }
 
@@ -561,6 +581,14 @@ mod tests {
             hour,
             minute,
         }
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!(time_text(7.9), "0:07");
+        assert_eq!(time_text(750.0), "12:30");
+        assert_eq!(time_text(3723.0), "1:02:03");
+        assert_eq!(time_text(f64::NAN), "0:00");
     }
 
     #[test]

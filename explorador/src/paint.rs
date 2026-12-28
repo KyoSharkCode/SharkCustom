@@ -10,6 +10,7 @@ use crate::settings;
 use crate::shell;
 use crate::theme;
 use std::path::Path;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
 use windows::core::{PCWSTR, w};
@@ -215,6 +216,20 @@ impl App {
             if on { th::text(1.0) } else { th::faint(0.7) },
         );
         self.hit_area(r, a);
+    }
+
+    /// The line and the knob of a slider, at `part` (0 to 1) of its way.
+    fn slider(&self, track: Rect, part: f32, a: Act) {
+        let k = &self.kit;
+        let knob = track.left + (track.right - track.left) * part.clamp(0.0, 1.0);
+        k.fill(track, 2.0, th::ink(0.16));
+        let done = rect(track.left, track.top, knob, track.bottom);
+        k.fill(done, 2.0, th::accent(1.0));
+        let grown = if self.hot(&a) { 1.0 } else { 0.0 };
+        // The big sliders have a big knob.
+        let size = if a == Act::IconSize { 9.0 } else { 7.0 };
+        let y = (track.top + track.bottom) / 2.0;
+        k.circle(knob, y, size + grown, th::accent(1.0));
     }
 
     fn pill(&mut self, r: Rect, label: &str, dot: Option<Color>, on: bool, a: Act) {
@@ -1151,6 +1166,9 @@ impl App {
                     }
                 } else {
                     self.file_art(e, art, 12.0, 1.8);
+                    if e.kind == Kind::Video {
+                        self.hit_area(art, Act::PlayItem);
+                    }
                     rows.push(("Tamaño", model::size_text(e.size)));
                 }
                 rows.push(("Modificado", shell::date_text(e.modified, now)));
@@ -1340,15 +1358,7 @@ impl App {
                 self.size_track = track;
                 let (min, max) = settings::ICONS;
                 let part = (self.set.iconos.saturating_sub(min)) as f32 / (max - min) as f32;
-                let knob = track.left + 358.0 * part.min(1.0);
-                k.fill(track, 2.0, th::ink(0.16));
-                k.fill(
-                    rect(track.left, track.top, knob, track.bottom),
-                    2.0,
-                    th::accent(1.0),
-                );
-                let grown = if self.hot(&Act::IconSize) { 10.0 } else { 9.0 };
-                k.circle(knob, y, grown, th::accent(1.0));
+                self.slider(track, part, Act::IconSize);
                 self.hit_area(xywh(x, y - 14.0, 376.0, 28.0), Act::IconSize);
                 y += 26.0;
                 head("Tema", y);
@@ -1553,7 +1563,9 @@ impl App {
 
         const PAD: f32 = 18.0;
         const FOOT: f32 = 66.0;
-        let (max_w, max_h) = (w - 80.0 - 2.0 * PAD, h - 48.0 - PAD - FOOT);
+        // The row of the player, over the name.
+        let bar = if q.entry.kind.plays() { 50.0 } else { 0.0 };
+        let (max_w, max_h) = (w - 80.0 - 2.0 * PAD, h - 48.0 - PAD - FOOT - bar);
         let now = shell::now();
         let mut detail = format!(
             "{} · {} · {}",
@@ -1561,7 +1573,8 @@ impl App {
             model::size_text(q.entry.size),
             shell::date_text(q.entry.modified, &now)
         );
-        let (cw, ch) = match &q.shown {
+        let video = q.media.as_ref().and_then(|m| m.size);
+        let (mut cw, mut ch) = match &q.shown {
             Shown::Image(_, iw, ih) => {
                 detail = format!("{iw} × {ih} · {detail}");
                 model::fit(*iw as f32, *ih as f32, max_w, max_h, 2.0 / self.scale)
@@ -1577,11 +1590,20 @@ impl App {
             }
             _ => (max_w.min(560.0), max_h.min(300.0)),
         };
+        if let Some((vw, vh)) = video {
+            detail = format!("{vw} × {vh} · {detail}");
+            (cw, ch) = model::fit(vw as f32, vh as f32, max_w, max_h, 1.5 / self.scale);
+        }
         let pw = cw.max(max_w.min(620.0)) + 2.0 * PAD;
-        let ph = ch.max(120.0f32.min(max_h)) + PAD + FOOT;
+        let ph = ch.max(120.0f32.min(max_h)) + PAD + FOOT + bar;
         let r = xywh((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
         self.hit_area(r, Act::Inert);
-        let body = rect(r.left + PAD, r.top + PAD, r.right - PAD, r.bottom - FOOT);
+        let body = rect(
+            r.left + PAD,
+            r.top + PAD,
+            r.right - PAD,
+            r.bottom - FOOT - bar,
+        );
         let (cx, cy) = (
             (body.left + body.right) / 2.0,
             (body.top + body.bottom) / 2.0,
@@ -1595,6 +1617,8 @@ impl App {
                 k.fill(r, 20.0, th::surface(1.0));
                 k.stroke(r, 20.0, 1.0, th::ink(0.12));
                 match &q.shown {
+                    // The player puts it there: see below.
+                    _ if video.is_some() => {}
                     Shown::Loading => {
                         if t >= 1.0 {
                             let l = "Abriendo…";
@@ -1614,9 +1638,6 @@ impl App {
                             let i = xywh(cx - s / 2.0, cy - s / 2.0, s, s);
                             k.image(b, i, 0.0, false);
                         }
-                        if q.entry.kind == Kind::Video {
-                            play(&k, cx, cy, 30.0);
-                        }
                     }
                     _ if q.entry.is_dir() => {
                         let z = (ch / 130.0).min(2.0);
@@ -1635,10 +1656,35 @@ impl App {
                     _ => {
                         let i = xywh(body.left, cy - 70.0, body.right - body.left, 90.0);
                         k.icon(kind_icon(q.entry.kind), i, 72.0, th::accent(1.0));
-                        let l = "Este tipo de archivo no tiene vista previa";
-                        let i = xywh(body.left, cy + 34.0, body.right - body.left, 24.0);
-                        k.text(l, 14.0, Weight::Normal, Align::Center, i, th::soft(1.0));
+                        if !q.entry.kind.plays() {
+                            let l = "Este tipo de archivo no tiene vista previa";
+                            let i = xywh(body.left, cy + 34.0, body.right - body.left, 24.0);
+                            k.text(l, 14.0, Weight::Normal, Align::Center, i, th::soft(1.0));
+                        }
                     }
+                }
+
+                if bar > 0.0 {
+                    let on = q.media.as_ref().is_some_and(|m| m.playing());
+                    if q.entry.kind == Kind::Video {
+                        if let (Some(_), Some(m)) = (video, &q.media) {
+                            let px = |v: f32| (v * self.scale).round() as i32;
+                            m.put_at(RECT {
+                                left: px(pic.left),
+                                top: px(pic.top),
+                                right: px(pic.right),
+                                bottom: px(pic.bottom),
+                            });
+                            k.hole(inset(pic, 0.5), 8.0);
+                        }
+                        // While it starts, neither the button nor the pause show.
+                        if !on {
+                            play(&k, cx, cy, 30.0);
+                        }
+                    }
+                    self.hit_area(body, Act::Play);
+                    let row = rect(body.left, body.bottom, body.right, body.bottom + bar);
+                    self.player_row(q.media.as_ref(), on, row);
                 }
 
                 // Name, details and buttons.
@@ -1705,6 +1751,52 @@ impl App {
         }
     }
 
+    /// Play, position and volume.
+    fn player_row(&mut self, m: Option<&crate::media::Media>, on: bool, r: Rect) {
+        let k = self.kit.clone();
+        let y = (r.top + r.bottom) / 2.0 + 4.0;
+        let button = |x: f32| xywh(x, y - 18.0, 36.0, 36.0);
+        let icon = if on { icons::PAUSE } else { icons::PLAY };
+        self.icon_button(button(r.left), icon, 22.0, true, Act::Play);
+        let (at, length) = (
+            m.map_or(0.0, |m| m.position()),
+            m.and_then(|m| m.length()).unwrap_or(0.0),
+        );
+        let time = |s: f64, x: f32, a: Align| {
+            let t = xywh(x, y - 10.0, 54.0, 20.0);
+            k.text(
+                &model::time_text(s),
+                12.5,
+                Weight::Medium,
+                a,
+                t,
+                th::soft(1.0),
+            );
+        };
+        time(at, r.left + 38.0, Align::Right);
+        let volume = xywh(r.right - 84.0, y - 2.0, 76.0, 4.0);
+        let track = rect(r.left + 108.0, y - 2.0, volume.left - 108.0, y + 2.0);
+        if length > 0.0 {
+            time(length, track.right + 14.0, Align::Left);
+        }
+        let part = if length > 0.0 { at / length } else { 0.0 };
+        self.slider(track, part as f32, Act::Seek);
+        self.hit_area(grown(track), Act::Seek);
+        self.seek_track = track;
+
+        let quiet = self.muted || self.set.volumen == 0;
+        let icon = if quiet { icons::MUTE } else { icons::SPEAKER };
+        self.icon_button(button(volume.left - 46.0), icon, 20.0, true, Act::Mute);
+        let part = if self.muted {
+            0.0
+        } else {
+            self.set.volumen as f32 / 100.0
+        };
+        self.slider(volume, part, Act::Volume);
+        self.hit_area(grown(volume), Act::Volume);
+        self.volume_track = volume;
+    }
+
     fn quick_text(&mut self, q: &mut crate::app::Quick, view: Rect) {
         let k = self.kit.clone();
         let w = view.right - view.left - 10.0;
@@ -1769,6 +1861,11 @@ impl App {
             th::text(1.0),
         );
     }
+}
+
+/// The area of a slider that takes the mouse.
+fn grown(track: Rect) -> Rect {
+    inset(track, -10.0)
 }
 
 fn inset_x(r: Rect, d: f32) -> Rect {

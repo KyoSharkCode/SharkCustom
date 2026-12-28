@@ -1,7 +1,8 @@
 //! The window: a borderless frame with Windows' own shadow, corners and resizing.
 
-use crate::app::{Act, App, Effect, Panel, TOAST_TIMER};
+use crate::app::{Act, App, Effect, PLAY_TIMER, Panel, TOAST_TIMER};
 use crate::gfx::{Gfx, RETIRE_TIMER};
+use crate::media::WM_MEDIA;
 use crate::paint;
 use crate::shell::{self, DropHost};
 use crate::worker::{Mail, WM_DONE};
@@ -396,6 +397,10 @@ fn draw(hwnd: HWND) {
             moving = a.paint();
         });
         a.surface = Some(s);
+        if a.quick.as_ref().is_none_or(|q| q.media.is_none()) {
+            // The hole is closed now.
+            a.stage = None;
+        }
         r.map(|_| moving)
     });
     match state {
@@ -589,6 +594,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     a.toast = None;
                     a.redraw();
                 });
+                return LRESULT(0);
+            }
+            WM_MEDIA => {
+                with(|a| a.media_event(wp.0 as i32, lp.0 as u64));
+                return LRESULT(0);
+            }
+            // Moves the position along, only while something plays.
+            WM_TIMER if wp.0 == PLAY_TIMER => {
+                if with(|a| a.redraw_if_playing()) == Some(false) {
+                    let _ = KillTimer(Some(hwnd), PLAY_TIMER);
+                }
                 return LRESULT(0);
             }
             WM_TIMER if wp.0 == RETIRE_TIMER => return LRESULT(0),

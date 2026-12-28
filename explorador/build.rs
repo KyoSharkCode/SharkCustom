@@ -11,5 +11,8 @@ fn main() {
         if let Err(e) = r.compile() {
             println!("cargo:warning=Sin icono: {e}");
         }
+        // Windows' player is only loaded when something plays.
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:mfplat.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
 }

@@ -110,6 +110,15 @@ impl Kit {
         };
     }
 
+    /// Erases what is drawn, down to the layer under the window.
+    pub fn hole(&self, r: Rect, radius: f32) {
+        unsafe {
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            self.fill(r, radius, color(0.0, 0.0, 0.0, 0.0));
+            self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
     pub fn circle(&self, x: f32, y: f32, radius: f32, c: Color) {
         unsafe {
             self.dc.FillEllipse(
