@@ -779,7 +779,11 @@ impl App {
         let dir = self.panes[self.active].path.clone();
         let name = match &v[..] {
             [] => return,
-            [e] => e.name[..model::stem_len(&e.name, e.is_dir())].to_string(),
+            [e] => e
+                .name
+                .chars()
+                .take(model::stem_len(&e.name, e.is_dir()))
+                .collect(),
             _ => dir.file_name().map_or_else(
                 || "Comprimido".to_string(),
                 |n| n.to_string_lossy().into_owned(),

@@ -271,8 +271,10 @@ fn walk(items: &[PathBuf]) -> io::Result<(Vec<Found>, usize)> {
         if m.is_symlink() {
             links += 1;
         } else if m.is_dir() {
-            for e in std::fs::read_dir(&p)? {
-                let e = e?;
+            let mut inside = std::fs::read_dir(&p)?.collect::<io::Result<Vec<_>>>()?;
+            // Backwards: the last one added is the first one written.
+            inside.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+            for e in inside {
                 let inner = format!("{name}/{}", e.file_name().to_string_lossy());
                 todo.push((e.path(), inner));
             }
