@@ -2775,6 +2775,11 @@ mod app {
                     if lp.0 != 0 && sensors::overlay_in_front() {
                         return;
                     }
+                    // Every bar hears about it: only the monitor that really holds the
+                    // full-screen window lets its bar go to sleep.
+                    if lp.0 != 0 && !sensors::front_covers_monitor(m) {
+                        return;
+                    }
                     let changed = if lp.0 != 0 {
                         a.fullscreen.insert(m)
                     } else {

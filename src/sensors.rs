@@ -242,3 +242,22 @@ impl Drop for GpuSampler {
         }
     }
 }
+
+/// Whether the window in front covers monitor `m` entirely. Windows tells every
+/// appbar about a full-screen app, whatever its monitor: this says which one it is.
+pub fn front_covers_monitor(m: isize) -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.0 as isize != m {
+            return false;
+        }
+        let (mon, _) = monitor_rects(monitor);
+        let mut r = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut r);
+        r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom
+    }
+}
