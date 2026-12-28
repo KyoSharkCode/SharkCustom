@@ -172,6 +172,8 @@ mod app {
     const WM_APP_SNIP: u32 = WM_APP + 17;
     /// Text recognition finished, or moved to another page.
     const WM_APP_OCR: u32 = WM_APP + 18;
+    /// Ask for a PDF or a picture (the dialog runs outside the app borrow).
+    const WM_APP_PICK_DOC: u32 = WM_APP + 19;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -1974,6 +1976,50 @@ mod app {
             }
         }
 
+        /// Safety net, once a second: a panel window that shows nothing must not
+        /// stay up, or it silently eats the clicks of whatever is under it. Also ends
+        /// an Alt+Tab whose Alt release was missed.
+        fn hide_stray_windows(&mut self) {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
+            if let Some(s) = &mut self.switcher
+                && s.active
+                && unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } >= 0
+            {
+                crate::log!("Alt+Tab sin soltar Alt registrado: lo cierro");
+                s.hide(&self.gfx);
+                crate::winkey::switch_done();
+            }
+            let stray: Vec<HWND> = [
+                self.switcher.as_ref().map(|p| (p.hwnd, p.is_shown())),
+                self.cpanel.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.card.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.calendar.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.dash.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.panel.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.apanel.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.npanel.as_ref().map(|p| (p.hwnd, p.is_open())),
+                self.launcher.as_ref().map(|p| (p.hwnd, p.is_open())),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|&(h, open)| {
+                !open && unsafe { IsWindowVisible(h) }.as_bool() && !self.gfx.is_retiring(h)
+            })
+            .map(|(h, _)| h)
+            .collect();
+            for h in stray {
+                let mut buf = [0u16; 64];
+                let n = unsafe { GetClassNameW(h, &mut buf) }.max(0) as usize;
+                crate::log!(
+                    "Ventana vacía que seguía visible ({}): la oculto",
+                    String::from_utf16_lossy(&buf[..n])
+                );
+                unsafe {
+                    let _ = ShowWindow(h, SW_HIDE);
+                }
+            }
+        }
+
         // ----- Alt+Tab -----
 
         fn switch_key(&mut self, k: crate::winkey::Switch) {
@@ -2237,8 +2283,11 @@ mod app {
                 }
                 Act::OpenFile => {
                     self.hide_clip_panel();
-                    if let Some(path) = crate::settings::pick_document(main_hwnd()) {
-                        self.ocr_file(std::path::PathBuf::from(path));
+                    // The dialog runs its own message loop: open it from the message
+                    // queue, not while the app is in use, so timers and keys still work.
+                    unsafe {
+                        let _ =
+                            PostMessageW(Some(main_hwnd()), WM_APP_PICK_DOC, WPARAM(0), LPARAM(0));
                     }
                 }
                 Act::Snip => {
@@ -3793,6 +3842,7 @@ mod app {
                     TIMER_TICK => {
                         with_app(|a| {
                             a.evaluate(true);
+                            a.hide_stray_windows();
                             // A peek ends by itself once the user is done with it.
                             if a.taskbar_peek
                                 && a.peek_since.elapsed() > Duration::from_secs(4)
@@ -4001,6 +4051,12 @@ mod app {
             }
             WM_APP_OCR => {
                 with_app(|a| a.ocr_message(wp.0, lp.0));
+                LRESULT(0)
+            }
+            WM_APP_PICK_DOC => {
+                if let Some(path) = crate::settings::pick_document(hwnd) {
+                    with_app(|a| a.ocr_file(std::path::PathBuf::from(path)));
+                }
                 LRESULT(0)
             }
             WM_APP_AI => {

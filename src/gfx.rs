@@ -204,6 +204,11 @@ impl Gfx {
         !list.is_empty()
     }
 
+    /// The window is fading out (still visible on purpose for a moment).
+    pub fn is_retiring(&self, hwnd: HWND) -> bool {
+        self.retiring.borrow().iter().any(|(h, ..)| *h == hwnd)
+    }
+
     /// A fading panel is opened again: drop its old surface right away.
     fn unretire(&self, hwnd: HWND) {
         let mut list = self.retiring.borrow_mut();
