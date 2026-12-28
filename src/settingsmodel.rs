@@ -11,10 +11,11 @@ pub enum Section {
     Monitors,
     TrayIsland,
     Game,
+    Shortcuts,
 }
 
 /// Section, label, icon glyph (Segoe Fluent Icons) and subtitle.
-pub const SECTIONS: [(Section, &str, &str, &str); 6] = [
+pub const SECTIONS: [(Section, &str, &str, &str); 7] = [
     (
         Section::General,
         "General",
@@ -50,6 +51,12 @@ pub const SECTIONS: [(Section, &str, &str, &str); 6] = [
         "Modo juego",
         "\u{E7FC}",
         "Cuándo SharkCustom se duerme o se aligera.",
+    ),
+    (
+        Section::Shortcuts,
+        "Atajos y directo",
+        "\u{E765}",
+        "Alt+Tab, el portapapeles y el modo «En directo».",
     ),
 ];
 
@@ -93,8 +100,18 @@ pub enum Kind {
     Logo(Key, Key),
     /// Start with Windows (registry, not config.toml).
     Autostart,
-    /// The Claude API key (encrypted by Windows, never in config.toml).
-    ApiKey,
+    /// A key or password pasted from the clipboard and kept encrypted by Windows,
+    /// never in config.toml.
+    Secret(Secret),
+}
+
+/// Which secret a `Kind::Secret` row keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Secret {
+    /// The Claude API key.
+    Claude,
+    /// The password of OBS's WebSocket server.
+    Obs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,7 +171,7 @@ pub fn rows(section: Section) -> Vec<Row> {
                 "Clave de Claude (IA)",
                 "Para la barra ✨ del calendario y el dato del día. Cópiala y pulsa «Pegar»: \
                  se guarda cifrada por Windows solo en este PC y se borra del portapapeles.",
-                ApiKey,
+                Secret(self::Secret::Claude),
             ),
         ],
         Section::Appearance => vec![
@@ -189,8 +206,8 @@ pub fn rows(section: Section) -> Vec<Row> {
                 Seg(k("apariencia", "tema"), THEMES),
             ),
             row(
-                "Punto de estado",
-                "Al final de la barra: azul normal, ámbar ligero.",
+                "Iconos de estado",
+                "En la barra: un mando ámbar con el modo rendimiento y ondas rojas en directo.",
                 Toggle(k("apariencia", "mostrar_estado")),
             ),
         ],
@@ -302,6 +319,52 @@ pub fn rows(section: Section) -> Vec<Row> {
                 Toggle(k("modo_juego", "ocultar_en_captura_con_obs")),
             ),
         ],
+        Section::Shortcuts => vec![
+            row(
+                "Alt+Tab de SharkCustom",
+                "Miniaturas grandes. Con un juego a pantalla completa vuelve el de Windows.",
+                Toggle(k("alt_tab", "activo")),
+            ),
+            row(
+                "Solo ventanas de este monitor",
+                "Alt+Tab enseña las del monitor donde tienes el ratón.",
+                Toggle(k("alt_tab", "solo_este_monitor")),
+            ),
+            row(
+                "Historial del portapapeles (Win+V)",
+                "Textos, imágenes y colores. Solo en este PC.",
+                Toggle(k("portapapeles", "activo")),
+            ),
+            row(
+                "Borrar lo no fijado a los",
+                "Lo fijado se queda siempre. 0 = no borrar.",
+                Slider {
+                    key: k("portapapeles", "dias"),
+                    min: 0,
+                    max: 30,
+                    step: 1,
+                    unit: " días",
+                    zero: Some("Nunca"),
+                },
+            ),
+            row(
+                "Copiar texto de la pantalla (Win+Mayús+T)",
+                "Arrastra sobre la zona y su texto queda copiado. Sin internet.",
+                Toggle(k("portapapeles", "texto_de_pantalla")),
+            ),
+            row(
+                "En directo solo con OBS",
+                "Se enciende al transmitir. En OBS: Herramientas › Ajustes del servidor \
+                 WebSocket › Habilitar.",
+                Toggle(k("en_directo", "automatico")),
+            ),
+            row(
+                "Contraseña del servidor de OBS",
+                "En esa misma ventana, «Mostrar información de conexión»: copia la \
+                 contraseña y pulsa «Pegar». Se guarda cifrada solo en este PC.",
+                Secret(self::Secret::Obs),
+            ),
+        ],
     }
 }
 
@@ -337,6 +400,12 @@ pub fn read(cfg: &Config, key: Key) -> Option<Value> {
         ("modo_juego", "apps_pesadas") => List(g.apps_pesadas.clone()),
         ("modo_juego", "umbral_gpu") => Int(g.umbral_gpu as i64),
         ("modo_juego", "ocultar_en_captura_con_obs") => Bool(g.ocultar_en_captura_con_obs),
+        ("alt_tab", "activo") => Bool(cfg.alt_tab.activo),
+        ("alt_tab", "solo_este_monitor") => Bool(cfg.alt_tab.solo_este_monitor),
+        ("portapapeles", "activo") => Bool(cfg.portapapeles.activo),
+        ("portapapeles", "dias") => Int(cfg.portapapeles.dias as i64),
+        ("portapapeles", "texto_de_pantalla") => Bool(cfg.portapapeles.texto_de_pantalla),
+        ("en_directo", "automatico") => Bool(cfg.en_directo.automatico),
         _ => return None,
     })
 }
@@ -412,7 +481,7 @@ mod tests {
                         assert!(read(&cfg, b).is_some());
                         a
                     }
-                    Kind::Autostart | Kind::ApiKey => continue,
+                    Kind::Autostart | Kind::Secret(_) => continue,
                 };
                 assert!(read(&cfg, key).is_some(), "{key:?}");
                 // The key is in the default file, under its section.

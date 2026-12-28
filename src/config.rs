@@ -15,6 +15,9 @@ pub struct Config {
     pub isla: IslandConfig,
     pub lanzador: LauncherConfig,
     pub modo_juego: GameModeConfig,
+    pub alt_tab: AltTabConfig,
+    pub portapapeles: ClipConfig,
+    pub en_directo: LiveConfig,
     /// Per-monitor overrides, keyed by Windows' display name (e.g. "\\\\.\\DISPLAY1").
     pub monitores: HashMap<String, MonitorOverride>,
 }
@@ -30,6 +33,63 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             tecla_windows: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AltTabConfig {
+    /// Alt+Tab opens our switcher instead of Windows' one.
+    pub activo: bool,
+    /// Only the windows of the monitor under the mouse.
+    pub solo_este_monitor: bool,
+}
+
+impl Default for AltTabConfig {
+    fn default() -> Self {
+        Self {
+            activo: true,
+            solo_este_monitor: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ClipConfig {
+    /// Win+V opens our clipboard history instead of Windows' one.
+    pub activo: bool,
+    /// Days unpinned entries are kept (0 = until deleted by hand).
+    pub dias: u32,
+    /// Win+Shift+T copies the text of a screen area.
+    pub texto_de_pantalla: bool,
+}
+
+impl Default for ClipConfig {
+    fn default() -> Self {
+        Self {
+            activo: true,
+            dias: 7,
+            texto_de_pantalla: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LiveConfig {
+    /// Turns "En directo" on by itself while OBS streams (OBS WebSocket server).
+    pub automatico: bool,
+    /// Port of OBS's WebSocket server.
+    pub puerto: u16,
+}
+
+impl Default for LiveConfig {
+    fn default() -> Self {
+        Self {
+            automatico: true,
+            puerto: 4455,
         }
     }
 }
@@ -52,7 +112,7 @@ pub struct Appearance {
     pub tema: String,
     /// Panel opacity, 40..=100 (percent).
     pub opacidad: u32,
-    /// Shows a small status dot at the end of the bar (useful while testing game mode).
+    /// Shows small status icons on the bar when performance mode or "En directo" is on.
     pub mostrar_estado: bool,
     /// 12-hour clock (1:05 p. m.) instead of 24-hour (13:05).
     pub reloj_12_horas: bool,
@@ -314,7 +374,7 @@ pub const DEFAULT_FILE: &str = r##"# Configuración de SharkCustom (0.2)
 color_acento = "fondo"     # "fondo" = sacado de tu fondo de pantalla, o un color #RRGGBB
 tema = "oscuro"            # "oscuro", "claro" o "windows" (sigue el modo claro u oscuro de Windows)
 opacidad = 72              # de 40 (muy transparente) a 100 (opaca)
-mostrar_estado = true      # punto al final de la barra: azul = normal, ámbar = ligero
+mostrar_estado = true      # iconitos en la barra: mando = modo rendimiento, ondas = en directo
 reloj_12_horas = true      # true: 1:05 p. m.; false: 13:05
 icono_lanzador = "cuadricula"  # icono del botón de arriba: "cuadricula", "relieve", "cristal", "agua" o "imagen"
 icono_imagen = ""          # con "imagen": ruta a tu PNG, p. ej. 'C:\Users\tu\icono.png'
@@ -357,6 +417,21 @@ apps_pesadas = ["blender.exe", "resolve.exe", "vrserver.exe", "vrmonitor.exe", "
 umbral_gpu = 70            # modo ligero si otro programa usa más de este % de la GPU... (0 = desactivado)
 umbral_gpu_seg = 10        # ...durante estos segundos seguidos
 ocultar_en_captura_con_obs = true   # con OBS abierto, SharkCustom no sale en la captura de pantalla
+
+[alt_tab]
+activo = true              # Alt+Tab abre el de SharkCustom (miniaturas grandes). Con un juego en
+                           # pantalla completa vuelve a ser el de Windows.
+solo_este_monitor = false  # true: solo las ventanas del monitor donde está el ratón
+
+[portapapeles]
+activo = true              # Win+V abre el historial de SharkCustom (solo en este PC)
+dias = 7                   # lo no fijado se borra a los X días (0 = nunca)
+texto_de_pantalla = true   # Win+Mayús+T: arrastra sobre la pantalla y copia el texto de esa zona
+
+[en_directo]
+automatico = true          # se enciende solo cuando OBS transmite. Necesita el servidor WebSocket de
+                           # OBS: Herramientas > Ajustes del servidor WebSocket > Habilitar.
+puerto = 4455              # el puerto de ese servidor (4455 si no lo cambiaste)
 
 # Monitores: SharkCustom los coloca solo (el principal visible, los demás ocultos con
 # pestaña en su borde exterior y las tabletas con pantalla sin barra). Para cambiar uno,
