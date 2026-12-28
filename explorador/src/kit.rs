@@ -417,7 +417,9 @@ impl Kit {
             let (kx, ky) = (w / s.width, h / s.height);
             let k = if cover { kx.max(ky) } else { kx.min(ky) };
             let (dw, dh) = (s.width * k, s.height * k);
-            let (x, y) = (r.left + (w - dw) / 2.0, r.top + (h - dh) / 2.0);
+            // Cropped portraits keep their upper part, where faces are.
+            let up = if cover { 0.2 } else { 0.5 };
+            let (x, y) = (r.left + (w - dw) / 2.0, r.top + (h - dh) * up);
             let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
                 extendModeX: D2D1_EXTEND_MODE_CLAMP,
                 extendModeY: D2D1_EXTEND_MODE_CLAMP,

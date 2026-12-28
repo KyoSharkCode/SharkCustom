@@ -36,17 +36,17 @@ pub const PLAY: &str = "M9 6l10 6-10 6Z";
 
 /// Symbols a folder can wear: (id, name, icon).
 pub const SYMBOLS: [(&str, &str, &str); 14] = [
-    ("", "Sin símbolo", ""),
+    ("", "Ninguno", ""),
     ("film", "Película", FILM),
     ("image", "Imagen", IMAGE),
-    ("audio", "Nota musical", AUDIO),
+    ("audio", "Música", AUDIO),
     ("live", "Directo", LIVE),
     ("star", "Estrella", STAR),
     ("heart", "Corazón", HEART),
     ("game", "Mando", GAME),
     ("dagger", "Puñal", DAGGER),
     ("book", "Libro", BOOK),
-    ("doc", "Documento", DOC),
+    ("doc", "Hoja", DOC),
     ("down", "Descarga", DOWN),
     ("home", "Casa", HOME),
     ("pin", "Chincheta", PIN),

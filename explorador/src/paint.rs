@@ -161,9 +161,9 @@ fn folder(
             k.fill_shape(FOLDER_FRONT, c);
         }
     }
-    k.with(scaled(1.25, 51.0, 53.0), || {
-        k.stroke_shape(symbol, 1.8, mark)
-    });
+    // The drawer has its handle below the symbol.
+    let y = if style == "cajon" { 43.0 } else { 53.0 };
+    k.with(scaled(1.25, 51.0, y), || k.stroke_shape(symbol, 1.8, mark));
 }
 
 fn play(k: &Kit, x: f32, y: f32, r: f32) {
@@ -406,7 +406,11 @@ impl App {
             );
             self.hit_area(r, a);
         }
-        let sw = if w < 900.0 { 150.0 } else { 230.0 };
+        let sw = match w {
+            w if w < 780.0 => 112.0,
+            w if w < 960.0 => 160.0,
+            _ => 230.0,
+        };
         x -= 10.0 + sw;
         self.search(xywh(x, y, sw, 36.0));
         self.crumbs(98.0, x - 12.0, y);
@@ -1449,7 +1453,11 @@ impl App {
                 detail = format!("{iw} × {ih} · {detail}");
                 model::fit(*iw as f32, *ih as f32, max_w, max_h, 2.0 / self.scale)
             }
-            Shown::Text => (max_w.min(860.0), max_h),
+            Shown::Text => {
+                let tw = max_w.min(860.0);
+                self.lay_out(&mut q, tw - 42.0);
+                (tw, (q.text_h + 34.0).clamp(160.0f32.min(max_h), max_h))
+            }
             Shown::Thumb(Some(b)) if matches!(q.entry.kind, Kind::Video | Kind::Pdf) => {
                 let s = unsafe { b.GetSize() };
                 model::fit(s.width, s.height, max_w, max_h, 1.5 / self.scale)
@@ -1562,26 +1570,31 @@ impl App {
         t < 1.0
     }
 
+    /// Lays out the text for a width, once.
+    fn lay_out(&self, q: &mut crate::app::Quick, w: f32) {
+        if q.layout.as_ref().is_some_and(|l| (l.0 - w).abs() < 0.5) {
+            return;
+        }
+        let prose = matches!(
+            model::extension(&q.entry.name).as_str(),
+            "txt" | "md" | "srt" | "vtt" | "rtf"
+        );
+        let (font, size) = if prose { (FONT, 15.0) } else { (MONO, 14.0) };
+        q.layout = self.kit.layout(&q.text, font, size, w).ok().map(|l| (w, l));
+        let mut m = Default::default();
+        q.text_h = q
+            .layout
+            .as_ref()
+            .and_then(|l| unsafe { l.1.GetMetrics(&mut m) }.ok())
+            .map_or(0.0, |_| m.height);
+        if q.cut {
+            q.text_h += 34.0;
+        }
+    }
+
     fn quick_text(&mut self, q: &mut crate::app::Quick, view: Rect) {
         let k = self.kit.clone();
         let w = view.right - view.left - 10.0;
-        if q.layout.as_ref().is_none_or(|l| (l.0 - w).abs() > 0.5) {
-            let prose = matches!(
-                model::extension(&q.entry.name).as_str(),
-                "txt" | "md" | "srt" | "vtt" | "rtf"
-            );
-            let (font, size) = if prose { (FONT, 15.0) } else { (MONO, 14.0) };
-            q.layout = k.layout(&q.text, font, size, w).ok().map(|l| (w, l));
-            let mut m = Default::default();
-            q.text_h = q
-                .layout
-                .as_ref()
-                .and_then(|l| unsafe { l.1.GetMetrics(&mut m) }.ok())
-                .map_or(0.0, |_| m.height);
-            if q.cut {
-                q.text_h += 34.0;
-            }
-        }
         q.view = view;
         let vh = view.bottom - view.top;
         q.scroll = q.scroll.clamp(0.0, (q.text_h - vh).max(0.0));

@@ -885,7 +885,7 @@ impl App {
         let mut v = Vec::new();
         if on_item && !sel.is_empty() {
             let dir = one && sel[0].is_dir();
-            v.push(item("Abrir", "Entrar", Cmd::Open));
+            v.push(item("Abrir", "Enter", Cmd::Open));
             if dir && self.set.dos_carpetas {
                 v.push(item("Abrir en la otra carpeta", "", Cmd::OpenOther));
             }
@@ -920,7 +920,7 @@ impl App {
             v.push(item("Más opciones de Windows…", "", Cmd::Shell));
         } else {
             let (by, _) = self.sort();
-            v.push(item("Nueva carpeta", "Ctrl+Mayús+N", Cmd::NewFolder));
+            v.push(item("Nueva carpeta", "Ctrl+Shift+N", Cmd::NewFolder));
             let mut paste = item("Pegar", "Ctrl+V", Cmd::Paste);
             paste.enabled = shell::has_files();
             v.push(paste);

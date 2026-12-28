@@ -42,9 +42,13 @@ jobs:
           $p = Start-Process target/release/sharkfiles.exe -ArgumentList "--captura","capturas" -Wait -PassThru
           if (Test-Path sharkfiles-error.txt) { Get-Content sharkfiles-error.txt -Encoding utf8 }
           exit $p.ExitCode
+      - name: Usar la ventana de verdad
+        if: success() || failure()
+        shell: pwsh
+        run: ./tools/ventana.ps1 (Resolve-Path target/release/sharkfiles.exe) capturas
       # The cloud sessions that write this app can read logs but not artifacts.
       - name: Capturas en el registro
-        if: contains(github.event.head_commit.message, '[capturas]')
+        if: always() && contains(github.event.head_commit.message, '[capturas]')
         shell: bash
         run: |
           for f in capturas/*.png; do
