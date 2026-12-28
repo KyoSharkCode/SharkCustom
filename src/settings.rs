@@ -49,9 +49,9 @@ pub enum Act {
     ChipRemove(Key, usize),
     ChipAdd(Key, Add),
     Autostart,
-    /// Paste the Claude API key from the clipboard / forget it.
-    KeyPaste,
-    KeyClear,
+    /// Paste a key from the clipboard / forget it.
+    KeyPaste(model::Secret),
+    KeyClear(model::Secret),
     /// Choose a picture for the launcher icon: (style key, picture key).
     PickLogo(Key, Key),
     Monitor(usize),
@@ -230,8 +230,8 @@ impl Settings {
                     | Act::Section(_)
                     | Act::OpenFolder
                     | Act::Restore
-                    | Act::KeyPaste
-                    | Act::KeyClear
+                    | Act::KeyPaste(_)
+                    | Act::KeyClear(_)
                     | Act::ChipAdd(..)
                     | Act::ChipRemove(..)
                     | Act::Monitor(_)
@@ -615,13 +615,21 @@ impl Settings {
                     hits.push((rect(x0, y, x1, y + h), act));
                     y += h + p(6.0);
                 }
-                Kind::ApiKey => {
-                    let saved = crate::secret::has_key();
+                Kind::Secret(which) => {
+                    let saved = crate::secret::has(*which);
                     let h = p(ROW_H + 8.0);
                     let label = if saved { "Quitar" } else { "Pegar" };
-                    let act = if saved { Act::KeyClear } else { Act::KeyPaste };
+                    let act = if saved {
+                        Act::KeyClear(*which)
+                    } else {
+                        Act::KeyPaste(*which)
+                    };
                     let bw = gfx.text_width(label, &center_f) + p(28.0);
-                    let state = if saved { "Guardada" } else { "Sin clave" };
+                    let state = match (saved, which) {
+                        (true, _) => "Guardada",
+                        (false, model::Secret::Claude) => "Sin clave",
+                        (false, model::Secret::Obs) => "Sin contraseña",
+                    };
                     let sw = gfx.text_width(state, &small_f) + p(12.0);
                     row_frame(y, h, bw + sw, r.label, r.hint);
                     let cy = y + h / 2.0;
@@ -1069,6 +1077,18 @@ pub fn pick_image(owner: HWND) -> Option<String> {
         w!("Elige una imagen para el icono"),
         w!("Imágenes"),
         w!("*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.webp"),
+        false,
+    )
+}
+
+/// Asks for a PDF or a picture to read its text.
+pub fn pick_document(owner: HWND) -> Option<String> {
+    use windows::core::w;
+    open_dialog(
+        owner,
+        w!("Elige un PDF o una imagen"),
+        w!("PDF e imágenes"),
+        w!("*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp"),
         false,
     )
 }

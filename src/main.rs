@@ -1,13 +1,16 @@
 //! SharkCustom: a lightweight personalization layer for Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod alttab;
 mod calendar;
+mod cliphist;
 mod config;
 mod drawer;
 mod events;
 mod gamemode;
 mod layout;
 mod log;
+mod obsws;
 mod quick;
 mod search;
 mod settingsmodel;
@@ -31,6 +34,10 @@ mod bar;
 #[cfg(windows)]
 mod calpanel;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
+mod clippanel;
+#[cfg(windows)]
 mod dashpanel;
 #[cfg(windows)]
 mod gfx;
@@ -40,6 +47,8 @@ mod island;
 mod jumplist;
 #[cfg(windows)]
 mod launcher;
+#[cfg(windows)]
+mod live;
 #[cfg(windows)]
 mod logo;
 #[cfg(windows)]
@@ -51,6 +60,8 @@ mod net;
 #[cfg(windows)]
 mod netpanel;
 #[cfg(windows)]
+mod ocr;
+#[cfg(windows)]
 mod pill;
 #[cfg(windows)]
 mod previewpanel;
@@ -60,6 +71,10 @@ mod secret;
 mod sensors;
 #[cfg(windows)]
 mod settings;
+#[cfg(windows)]
+mod snip;
+#[cfg(windows)]
+mod switcher;
 #[cfg(windows)]
 mod sysinfo;
 #[cfg(windows)]
@@ -151,10 +166,17 @@ mod app {
     const WM_APP_AI: u32 = WM_APP + 14;
     /// Claude wrote the drawer's note of the day.
     const WM_APP_NOTE: u32 = WM_APP + 15;
+    /// OBS streaming state, from `live::ObsWatch`.
+    const WM_APP_OBS: u32 = WM_APP + 16;
+    /// The screen area for "Texto de la pantalla" was chosen (or cancelled).
+    const WM_APP_SNIP: u32 = WM_APP + 17;
+    /// Text recognition finished, or moved to another page.
+    const WM_APP_OCR: u32 = WM_APP + 18;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     const WM_MOUSELEAVE: u32 = 0x02A3;
+    const WM_CLIPBOARDUPDATE_: u32 = 0x031D;
     const TIMER_TICK: usize = 1;
     const TIMER_RUNNING: usize = 2;
     const TIMER_REBUILD: usize = 3;
@@ -170,6 +192,12 @@ mod app {
     const TIMER_PREVIEW_CHECK: usize = 11;
     /// New windows settle their own size and place first; then we check them.
     const TIMER_FIT: usize = 12;
+    /// A history entry went to the clipboard: paste it once the window is in front.
+    const TIMER_PASTE: usize = 13;
+    /// Try OBS's WebSocket server again.
+    const TIMER_OBS: usize = 14;
+    /// Seconds between tries while OBS is open but its server does not answer.
+    const OBS_RETRY_MS: u32 = 15_000;
     /// Minutes between usage samples while recording.
     const RECORD_EVERY_MS: u32 = 60_000;
 
@@ -183,8 +211,11 @@ mod app {
     const CMD_EXIT: i32 = 9;
     const CMD_SETTINGS: i32 = 10;
     const CMD_RECORD: i32 = 11;
+    const CMD_LIVE: i32 = 12;
     /// Usage recording is on (mirrored for the menu check mark).
     static RECORDING: AtomicBool = AtomicBool::new(false);
+    /// "En directo" for the menu: 0 off, 1 on by hand, 2 on because OBS is streaming.
+    static LIVE_MENU: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
     static SHELLHOOK_MSG: AtomicIsize = AtomicIsize::new(0);
@@ -220,6 +251,8 @@ mod app {
         media: Option<crate::media::Media>,
         /// The dashboard being opened from the island was asked by the mouse (not a click).
         island_hover: bool,
+        /// When the island's panel last closed (a click right after must not reopen it).
+        dash_closed_at: Option<std::time::Instant>,
         settings: Option<crate::settings::Settings>,
         logo: crate::logo::Logo,
         calendar: Option<crate::calpanel::CalPanel>,
@@ -267,11 +300,39 @@ mod app {
         note_slot: crate::ai::Slot,
         /// The day the note of the day was last asked for ("YYYY-MM-DD"): once a day.
         note_day: String,
+        /// Our own Alt+Tab.
+        switcher: Option<crate::switcher::Switcher>,
+        /// Clipboard history (`portapapeles.json`).
+        clip: crate::cliphist::History,
+        clip_listening: bool,
+        /// Copies left out because a password manager marked them private.
+        clip_private: u32,
+        cpanel: Option<crate::clippanel::ClipPanel>,
+        /// The card with the text read from the screen or a file.
+        card: Option<crate::snip::Card>,
+        ocr_slot: crate::ocr::Slot,
+        ocr_busy: bool,
+        /// OBS says it is streaming.
+        live_obs: bool,
+        /// "En directo" turned on by hand from the menu.
+        live_manual: bool,
+        /// When "En directo" started (None = not live).
+        live_since: Option<Instant>,
+        obs: Option<crate::live::ObsWatch>,
+        /// Waiting to try OBS again.
+        obs_waiting: bool,
+        /// OBS asked for a password we don't have (or ours is wrong): wait for a new one.
+        obs_blocked: bool,
+        /// The "server not answering" note was already written this OBS session.
+        obs_noted: bool,
     }
 
     impl Drop for App {
         fn drop(&mut self) {
             crate::winkey::disable();
+            if self.clip_listening {
+                crate::clipboard::listen(main_hwnd(), false);
+            }
             self.reserves.clear();
             if self.taskbar_hidden {
                 taskbar::restore();
@@ -323,6 +384,9 @@ mod app {
         register_class(w!("SharkCustomAjustes"), Some(settings_proc));
         register_class(w!("SharkCustomCalendario"), Some(calendar_proc));
         register_class(w!("SharkCustomVista"), Some(preview_proc));
+        register_class(w!("SharkCustomAltTab"), Some(switcher_proc));
+        register_class(w!("SharkCustomPortapapeles"), Some(clip_proc));
+        register_class(w!("SharkCustomTexto"), Some(card_proc));
         let main = unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             match CreateWindowExW(
@@ -392,6 +456,7 @@ mod app {
             sampler: None,
             media: Some(crate::media::Media::start(main, WM_APP_MEDIA)),
             island_hover: false,
+            dash_closed_at: None,
             settings: None,
             calendar: None,
             preview: None,
@@ -430,6 +495,21 @@ mod app {
             ai_slot: Default::default(),
             note_slot: Default::default(),
             note_day: String::new(),
+            switcher: None,
+            clip: load_clip(),
+            clip_listening: false,
+            clip_private: 0,
+            cpanel: None,
+            card: None,
+            ocr_slot: Default::default(),
+            ocr_busy: false,
+            live_obs: false,
+            live_manual: false,
+            live_since: None,
+            obs: None,
+            obs_waiting: false,
+            obs_blocked: false,
+            obs_noted: false,
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -451,6 +531,8 @@ mod app {
             l.refresh_index(main, WM_APP_INDEX);
         }
         app.update_winkey();
+        app.prune_clip();
+        app.sync_clip_listener();
         app.sync_volume();
         app.sync_network();
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -727,30 +809,61 @@ mod app {
                     self.save_setting(&["monitores", &name], field, &Value::Str(value.to_string()));
                 }
                 S::OpenFolder => shell_open(&config::data_dir().to_string_lossy()),
-                S::KeyPaste => {
+                S::KeyPaste(which) => {
+                    use crate::settingsmodel::Secret;
                     let pasted = crate::winutil::paste_text().unwrap_or_default();
-                    let (msg, error) = if !crate::secret::plausible(&pasted) {
+                    let (msg, error) = if !crate::secret::plausible_for(which, &pasted) {
                         (
-                            "En el portapapeles no hay una clave de Claude (empieza por sk-ant-).",
+                            match which {
+                                Secret::Claude => {
+                                    "En el portapapeles no hay una clave de Claude (empieza por sk-ant-)."
+                                }
+                                Secret::Obs => {
+                                    "En el portapapeles no hay una contraseña: cópiala en OBS y vuelve a pulsar «Pegar»."
+                                }
+                            },
                             true,
                         )
-                    } else if crate::secret::save(&pasted) {
+                    } else if crate::secret::save_to(which, pasted.trim()) {
                         crate::winutil::clear_clipboard();
-                        crate::log!("Clave de Claude guardada (cifrada)");
-                        ("Clave guardada y borrada del portapapeles", false)
+                        // Never keep it in our own history either.
+                        self.clip_forget(&pasted);
+                        match which {
+                            Secret::Claude => {
+                                crate::log!("Clave de Claude guardada (cifrada)");
+                                ("Clave guardada y borrada del portapapeles", false)
+                            }
+                            Secret::Obs => {
+                                crate::log!("Contraseña de OBS guardada (cifrada)");
+                                self.restart_obs_watch();
+                                ("Contraseña guardada y borrada del portapapeles", false)
+                            }
+                        }
                     } else {
-                        ("No pude guardar la clave", true)
+                        ("No pude guardarla", true)
                     };
                     if let Some(s) = &mut self.settings {
                         s.set_status(&self.gfx, msg, error);
                     }
                 }
-                S::KeyClear => {
-                    crate::secret::clear();
-                    let _ = std::fs::remove_file(config::data_dir().join("dato_del_dia.txt"));
-                    crate::log!("Clave de Claude quitada");
+                S::KeyClear(which) => {
+                    use crate::settingsmodel::Secret;
+                    crate::secret::clear(which);
+                    let msg = match which {
+                        Secret::Claude => {
+                            let _ =
+                                std::fs::remove_file(config::data_dir().join("dato_del_dia.txt"));
+                            crate::log!("Clave de Claude quitada");
+                            "Clave quitada de este PC"
+                        }
+                        Secret::Obs => {
+                            crate::log!("Contraseña de OBS quitada");
+                            self.restart_obs_watch();
+                            "Contraseña quitada de este PC"
+                        }
+                    };
                     if let Some(s) = &mut self.settings {
-                        s.set_status(&self.gfx, "Clave quitada de este PC", false);
+                        s.set_status(&self.gfx, msg, false);
                     }
                 }
             }
@@ -855,6 +968,18 @@ mod app {
                         .extend(AppBar::new(e, bar.reserve(), m.handle));
                 }
                 self.bars.push(bar);
+            }
+            if self.live_since.is_some() {
+                let ctx = Ctx {
+                    gfx: &self.gfx,
+                    logo: &self.logo,
+                    apps: &self.apps,
+                    running: &self.running,
+                    attention: &self.attention,
+                };
+                for b in &mut self.bars {
+                    b.set_live(true, &ctx);
+                }
             }
             // A visible main bar carries the clock and tray at its foot: no pill.
             let full_main = self
@@ -1248,8 +1373,7 @@ mod app {
             self.close_dash();
             self.close_calendar();
             if self.apanel.is_none() {
-                let hide = self.status.as_ref().is_some_and(|s| s.obs)
-                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                let hide = self.capture_hidden();
                 self.apanel = create_panel_window(w!("SharkCustomAudio")).map(|h| {
                     if hide {
                         unsafe {
@@ -1329,8 +1453,7 @@ mod app {
             self.close_net_panel();
             self.close_dash();
             if self.calendar.is_none() {
-                let hide = self.status.as_ref().is_some_and(|s| s.obs)
-                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                let hide = self.capture_hidden();
                 self.calendar = create_panel_window(w!("SharkCustomCalendario")).map(|h| {
                     if hide {
                         unsafe {
@@ -1346,6 +1469,9 @@ mod app {
         }
 
         fn close_dash(&mut self) {
+            if self.dash.as_ref().is_some_and(|d| d.is_open()) {
+                self.dash_closed_at = Some(std::time::Instant::now());
+            }
             let to = self.island.as_ref().map(|i| i.center()).unwrap_or_default();
             if let Some(d) = &mut self.dash {
                 d.close(&self.gfx, to);
@@ -1370,8 +1496,7 @@ mod app {
             self.close_net_panel();
             self.close_calendar();
             if self.dash.is_none() {
-                let hide = self.status.as_ref().is_some_and(|s| s.obs)
-                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                let hide = self.capture_hidden();
                 self.dash = create_panel_window(w!("SharkCustomHora")).map(|h| {
                     if hide {
                         unsafe {
@@ -1411,6 +1536,15 @@ mod app {
                 if !hover {
                     self.close_dash();
                 }
+                return;
+            }
+            // The click that closed the panel (it lost the focus a moment ago) must not
+            // open it again: a click on the island always toggles.
+            if !hover
+                && self
+                    .dash_closed_at
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400))
+            {
                 return;
             }
             if !self.island.as_ref().is_some_and(|i| i.can_expand()) {
@@ -1549,8 +1683,7 @@ mod app {
             self.close_audio_panel();
             self.close_dash();
             if self.npanel.is_none() {
-                let hide = self.status.as_ref().is_some_and(|s| s.obs)
-                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                let hide = self.capture_hidden();
                 self.npanel = create_panel_window(w!("SharkCustomRed")).map(|h| {
                     if hide {
                         unsafe {
@@ -1613,8 +1746,7 @@ mod app {
             self.close_dash();
             self.close_calendar();
             if self.panel.is_none() {
-                let hide = self.status.as_ref().is_some_and(|s| s.obs)
-                    && self.cfg.modo_juego.ocultar_en_captura_con_obs;
+                let hide = self.capture_hidden();
                 self.panel = create_panel_window(w!("SharkCustomBandeja")).map(|h| {
                     if hide {
                         unsafe {
@@ -1698,6 +1830,7 @@ mod app {
             self.apps = loaded;
             self.pinned = self.apps.len();
             self.sync_extras();
+            let old_port = self.cfg.en_directo.puerto;
             self.cfg = cfg;
             self.logo = crate::logo::Logo::load(&self.gfx, &self.cfg);
             self.sync_tray();
@@ -1711,6 +1844,11 @@ mod app {
             self.apply_theme();
             self.build();
             self.evaluate(true);
+            if old_port != self.cfg.en_directo.puerto {
+                self.restart_obs_watch();
+            }
+            self.sync_clip_listener();
+            self.prune_clip();
             self.update_winkey();
             self.refresh_settings();
             crate::log!("Configuración recargada");
@@ -1740,6 +1878,7 @@ mod app {
                 fullscreen: sensors::foreground_fullscreen(self.own_pid),
                 processes: std::mem::take(&mut self.processes),
                 gpu_top: self.gpu_top.clone(),
+                live: self.is_live(),
             };
             let status = self.detector.update(Instant::now(), &inputs);
             self.processes = inputs.processes;
@@ -1764,6 +1903,8 @@ mod app {
                 }
                 self.apply(&status);
                 self.status = Some(status);
+                self.apply_capture();
+                self.sync_obs_watch();
                 self.update_winkey();
                 self.refresh_pill();
             }
@@ -1794,8 +1935,18 @@ mod app {
                     let _ = EmptyWorkingSet(GetCurrentProcess());
                 }
             }
-            let hide = s.obs && self.cfg.modo_juego.ocultar_en_captura_con_obs;
-            let affinity = if hide {
+        }
+
+        /// Our windows stay out of screen captures while OBS is open (if the setting
+        /// asks for it) and always while "En directo" is on.
+        fn capture_hidden(&self) -> bool {
+            (self.status.as_ref().is_some_and(|s| s.obs)
+                && self.cfg.modo_juego.ocultar_en_captura_con_obs)
+                || self.is_live()
+        }
+
+        fn apply_capture(&self) {
+            let affinity = if self.capture_hidden() {
                 WDA_EXCLUDEFROMCAPTURE
             } else {
                 WDA_NONE
@@ -1811,10 +1962,614 @@ mod app {
                 .chain(self.dash.iter().map(|t| t.hwnd))
                 .chain(self.island.iter().map(|t| t.hwnd))
                 .chain(self.launcher.iter().map(|l| l.hwnd))
+                .chain(self.calendar.iter().map(|c| c.hwnd))
+                .chain(self.preview.iter().map(|p| p.hwnd))
+                .chain(self.switcher.iter().map(|p| p.hwnd))
+                .chain(self.cpanel.iter().map(|p| p.hwnd))
+                .chain(self.card.iter().map(|p| p.hwnd))
             {
                 unsafe {
                     let _ = SetWindowDisplayAffinity(h, affinity);
                 }
+            }
+        }
+
+        // ----- Alt+Tab -----
+
+        fn switch_key(&mut self, k: crate::winkey::Switch) {
+            use crate::winkey::Switch;
+            if let Switch::Open { back } = k {
+                self.close_preview();
+                if let Some(l) = &mut self.launcher {
+                    l.hide(&self.gfx);
+                }
+                if self.switcher.is_none() {
+                    self.switcher = create_panel_window(w!("SharkCustomAltTab"))
+                        .map(crate::switcher::Switcher::new);
+                    self.apply_capture();
+                }
+                let only = self.cfg.alt_tab.solo_este_monitor;
+                let (apps, running) = (&self.apps, &self.running);
+                let icon_for = |h: HWND| {
+                    let target = running
+                        .iter()
+                        .find(|(_, ws)| ws.contains(&h))
+                        .map(|(t, _)| t)?;
+                    apps.iter().find(|a| &a.target == target)?.icon.clone()
+                };
+                let Some(s) = &mut self.switcher else {
+                    crate::winkey::switch_done();
+                    return;
+                };
+                s.open(back, only, icon_for);
+                return;
+            }
+            let Some(s) = &mut self.switcher else {
+                crate::winkey::switch_done();
+                return;
+            };
+            if !s.active {
+                return;
+            }
+            match k {
+                Switch::Move(m) => s.key(&self.gfx, m),
+                Switch::Commit => {
+                    s.commit(&self.gfx, None);
+                    crate::winkey::switch_done();
+                }
+                Switch::Cancel => {
+                    s.hide(&self.gfx);
+                    crate::winkey::switch_done();
+                }
+                Switch::Close => {
+                    s.close_window(&self.gfx, None);
+                    if !s.active {
+                        crate::winkey::switch_done();
+                    }
+                }
+                Switch::Open { .. } => {}
+            }
+        }
+
+        fn switcher_act(&mut self, act: crate::switcher::Act) {
+            let Some(s) = &mut self.switcher else { return };
+            match act {
+                crate::switcher::Act::Pick(i) => {
+                    s.commit(&self.gfx, Some(i));
+                    crate::winkey::switch_done();
+                }
+                crate::switcher::Act::Close(i) => {
+                    s.close_window(&self.gfx, Some(i));
+                    if !s.active {
+                        crate::winkey::switch_done();
+                    }
+                }
+            }
+        }
+
+        // ----- Clipboard history -----
+
+        fn sync_clip_listener(&mut self) {
+            let want = self.cfg.portapapeles.activo;
+            if want != self.clip_listening {
+                crate::clipboard::listen(main_hwnd(), want);
+                self.clip_listening = want;
+            }
+            if !want && let Some(p) = &mut self.cpanel {
+                p.hide(&self.gfx);
+            }
+        }
+
+        /// Drops entries older than the configured days.
+        fn prune_clip(&mut self) {
+            let gone = self.clip.prune(unix_now(), self.cfg.portapapeles.dias);
+            if !gone.is_empty() {
+                self.save_clip(gone);
+            }
+        }
+
+        /// Writes `portapapeles.json` and deletes the pictures that left the history.
+        fn save_clip(&self, gone: Vec<String>) {
+            let dir = clip_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = std::fs::write(dir.join("portapapeles.json"), self.clip.to_json()) {
+                crate::log!("No pude guardar el historial del portapapeles: {e}");
+            }
+            for f in gone {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+        }
+
+        /// WM_CLIPBOARDUPDATE: something was copied.
+        fn clip_copied(&mut self) {
+            if !self.cfg.portapapeles.activo || self.is_live() {
+                return;
+            }
+            let now = unix_now();
+            match crate::clipboard::read() {
+                crate::clipboard::Copied::Text(t) => {
+                    let (kept, gone) = self.clip.add_text(&t, now);
+                    if !kept {
+                        return;
+                    }
+                    self.save_clip(gone);
+                }
+                crate::clipboard::Copied::Image { w, h, bgra } => {
+                    // Huge pictures (beyond 8K) are not kept.
+                    if (w as u64) * (h as u64) > 7680 * 4320 {
+                        return;
+                    }
+                    let hash = crate::cliphist::hash(&bgra);
+                    let file = format!("{hash:016x}.png");
+                    let (new, gone) = self.clip.add_image(&file, (w, h), hash, now);
+                    if new {
+                        let dir = clip_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        if !crate::clipboard::save_png(&dir.join(&file), w, h, &bgra) {
+                            crate::log!("No pude guardar la imagen copiada");
+                            if let Some(id) = self.clip.entradas.first().map(|e| e.id) {
+                                self.clip.remove(id);
+                            }
+                            return;
+                        }
+                    }
+                    self.save_clip(gone);
+                }
+                crate::clipboard::Copied::Private => {
+                    self.clip_private += 1;
+                }
+                crate::clipboard::Copied::Nothing => return,
+            }
+            self.clip_redraw();
+        }
+
+        /// Removes a pasted secret from the history.
+        fn clip_forget(&mut self, text: &str) {
+            self.clip.forget_text(text);
+            self.clip.forget_text(text.trim());
+            self.save_clip(Vec::new());
+            self.clip_redraw();
+        }
+
+        fn clip_redraw(&mut self) {
+            let v = crate::clippanel::View {
+                hist: &self.clip,
+                now: unix_now(),
+                days: self.cfg.portapapeles.dias,
+                private: self.clip_private,
+                live: self.live_since.is_some(),
+            };
+            if let Some(p) = &mut self.cpanel
+                && p.is_open()
+            {
+                p.draw(&self.gfx, &v);
+            }
+        }
+
+        fn toggle_clip_panel(&mut self) {
+            if self.cpanel.as_ref().is_some_and(|p| p.is_open()) {
+                self.hide_clip_panel();
+                return;
+            }
+            self.close_tray_panel();
+            self.close_audio_panel();
+            self.close_net_panel();
+            self.close_calendar();
+            self.close_dash();
+            self.close_preview();
+            if let Some(l) = &mut self.launcher {
+                l.hide(&self.gfx);
+            }
+            if self.cpanel.is_none() {
+                self.cpanel = create_panel_window(w!("SharkCustomPortapapeles"))
+                    .map(crate::clippanel::ClipPanel::new);
+                self.apply_capture();
+            }
+            self.prune_clip();
+            let v = crate::clippanel::View {
+                hist: &self.clip,
+                now: unix_now(),
+                days: self.cfg.portapapeles.dias,
+                private: self.clip_private,
+                live: self.live_since.is_some(),
+            };
+            if let Some(p) = &mut self.cpanel {
+                p.open(&self.gfx, &v);
+            }
+        }
+
+        fn hide_clip_panel(&mut self) {
+            if let Some(p) = &mut self.cpanel
+                && p.is_open()
+            {
+                p.hide(&self.gfx);
+                self.clip_private = 0;
+            }
+        }
+
+        /// Runs `f` on the open clipboard panel with the current view.
+        fn with_clip_panel<R>(
+            &mut self,
+            f: impl FnOnce(&mut crate::clippanel::ClipPanel, &Gfx, &crate::clippanel::View) -> R,
+        ) -> Option<R> {
+            let v = crate::clippanel::View {
+                hist: &self.clip,
+                now: unix_now(),
+                days: self.cfg.portapapeles.dias,
+                private: self.clip_private,
+                live: self.live_since.is_some(),
+            };
+            let p = self.cpanel.as_mut()?;
+            if !p.is_open() {
+                return None;
+            }
+            Some(f(p, &self.gfx, &v))
+        }
+
+        fn clip_key(&mut self, k: crate::clippanel::Key) {
+            use crate::clippanel::Key;
+            match k {
+                Key::None => {}
+                Key::Close => self.hide_clip_panel(),
+                Key::Act(a) => self.clip_act(a),
+                Key::Remove(id) => {
+                    let gone = self.clip.remove(id).into_iter().collect();
+                    self.save_clip(gone);
+                    self.clip_redraw();
+                }
+            }
+        }
+
+        fn clip_act(&mut self, act: crate::clippanel::Act) {
+            use crate::clippanel::Act;
+            match act {
+                Act::Paste(id) => self.clip_paste(id),
+                Act::Pin(id) => {
+                    self.clip.toggle_pin(id);
+                    self.save_clip(Vec::new());
+                    self.clip_redraw();
+                }
+                Act::Tab(_) => {}
+                Act::ClearAll => {
+                    let gone = self.clip.clear_unpinned();
+                    self.save_clip(gone);
+                    self.clip_redraw();
+                }
+                Act::OpenFile => {
+                    self.hide_clip_panel();
+                    if let Some(path) = crate::settings::pick_document(main_hwnd()) {
+                        self.ocr_file(std::path::PathBuf::from(path));
+                    }
+                }
+                Act::Snip => {
+                    self.hide_clip_panel();
+                    self.start_snip();
+                }
+            }
+        }
+
+        /// Puts an entry on the clipboard, goes back to the previous window and pastes.
+        fn clip_paste(&mut self, id: u64) {
+            let Some(e) = self.clip.entradas.iter().find(|e| e.id == id) else {
+                return;
+            };
+            let ok = if let Some(t) = e.text() {
+                crate::clipboard::write_text(t)
+            } else if let Some(f) = e.image_file() {
+                let path = clip_dir().join(f);
+                let png = std::fs::read(&path).ok();
+                match crate::clipboard::load_bgra(&path) {
+                    Some((w, h, bgra)) => {
+                        crate::clipboard::write_image(w, h, &bgra, png.as_deref())
+                    }
+                    None => false,
+                }
+            } else {
+                false
+            };
+            let prev = self.cpanel.as_ref().map(|p| p.prev).unwrap_or_default();
+            self.hide_clip_panel();
+            if !ok {
+                crate::log!("No pude poner la entrada en el portapapeles");
+                return;
+            }
+            if !prev.is_invalid() {
+                crate::switcher::activate(prev);
+                unsafe {
+                    SetTimer(Some(main_hwnd()), TIMER_PASTE, 80, None);
+                }
+            }
+        }
+
+        // ----- Text from the screen or a file -----
+
+        fn start_snip(&mut self) {
+            if self.ocr_busy {
+                return;
+            }
+            self.hide_clip_panel();
+            if let Some(c) = &mut self.card {
+                c.hide(&self.gfx);
+            }
+            if let Some(l) = &mut self.launcher {
+                l.hide(&self.gfx);
+            }
+            crate::snip::start(main_hwnd(), WM_APP_SNIP);
+        }
+
+        fn show_card(&mut self, anchor: (i32, i32), state: crate::snip::CardState) {
+            if self.card.is_none() {
+                self.card = create_panel_window(w!("SharkCustomTexto")).map(crate::snip::Card::new);
+                self.apply_capture();
+            }
+            if let Some(c) = &mut self.card {
+                c.show(&self.gfx, anchor, state);
+            }
+        }
+
+        fn snip_done(&mut self, taken: bool) {
+            if !taken {
+                return;
+            }
+            let Some(shot) = crate::snip::take() else {
+                return;
+            };
+            if shot.w < 4 || shot.h < 4 {
+                return;
+            }
+            self.show_card(
+                (shot.rect.left, shot.rect.bottom),
+                crate::snip::CardState::Reading("Leyendo el texto…".into()),
+            );
+            self.ocr_busy = true;
+            crate::ocr::start(
+                main_hwnd(),
+                WM_APP_OCR,
+                crate::ocr::Job::Pixels {
+                    w: shot.w,
+                    h: shot.h,
+                    bgra: shot.bgra,
+                },
+                self.ocr_slot.clone(),
+            );
+        }
+
+        /// Reads the text of a PDF or a picture (chosen or dropped on the panel).
+        fn ocr_file(&mut self, path: std::path::PathBuf) {
+            if self.ocr_busy {
+                return;
+            }
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
+            let mon = unsafe {
+                windows::Win32::Graphics::Gdi::MonitorFromPoint(
+                    pt,
+                    windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            let (_, work) = monitor_rects(mon);
+            let anchor = (
+                (work.left + work.right) / 2 - 190,
+                work.top + (work.bottom - work.top) / 3,
+            );
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.show_card(
+                anchor,
+                crate::snip::CardState::Reading(format!("Leyendo «{name}»…")),
+            );
+            self.ocr_busy = true;
+            crate::ocr::start(
+                main_hwnd(),
+                WM_APP_OCR,
+                crate::ocr::Job::File(path),
+                self.ocr_slot.clone(),
+            );
+        }
+
+        fn ocr_message(&mut self, wp: usize, lp: isize) {
+            use crate::snip::CardState;
+            if lp == crate::ocr::PROGRESS {
+                let (page, total) = (wp >> 16, wp & 0xFFFF);
+                if let Some(c) = &mut self.card {
+                    c.set_state(
+                        &self.gfx,
+                        CardState::Reading(format!("Leyendo la página {page} de {total}…")),
+                    );
+                }
+                return;
+            }
+            self.ocr_busy = false;
+            let Some(out) = self.ocr_slot.lock().ok().and_then(|mut g| g.take()) else {
+                return;
+            };
+            let state = if let Some(e) = out.error {
+                crate::log!("No pude leer el texto: {e}");
+                CardState::Failed(e)
+            } else if out.text.trim().is_empty() {
+                CardState::Failed(if out.no_japanese {
+                    "No encontré texto. Si era japonés, añade el japonés en los idiomas de Windows."
+                        .into()
+                } else {
+                    "No encontré texto en esa zona.".into()
+                })
+            } else {
+                crate::clipboard::write_text(&out.text);
+                CardState::Done {
+                    text: out.text,
+                    language: out.language,
+                    no_japanese: out.no_japanese,
+                }
+            };
+            if let Some(c) = &mut self.card {
+                c.set_state(&self.gfx, state);
+            }
+        }
+
+        fn card_act(&mut self, act: crate::snip::CardAct) {
+            use crate::snip::{CardAct, CardState};
+            match act {
+                CardAct::OneLine => {
+                    if let Some(c) = &mut self.card
+                        && let CardState::Done { text, .. } = &c.state
+                    {
+                        crate::clipboard::write_text(&crate::cliphist::one_line(text));
+                        c.joined = true;
+                        c.touch();
+                        c.draw(&self.gfx);
+                    }
+                }
+                CardAct::Again => self.start_snip(),
+                CardAct::Close => {
+                    if let Some(c) = &mut self.card {
+                        c.hide(&self.gfx);
+                    }
+                }
+                CardAct::Languages => open_uri(w!("ms-settings:regionlanguage")),
+            }
+        }
+
+        // ----- "En directo" -----
+
+        fn is_live(&self) -> bool {
+            self.live_obs || self.live_manual
+        }
+
+        /// Starts or stops listening to OBS: only while OBS is open and the setting is on.
+        fn sync_obs_watch(&mut self) {
+            let obs_open = self.status.as_ref().is_some_and(|s| s.obs);
+            if !obs_open {
+                // A new OBS session gets a fresh try (and a fresh note in the log).
+                self.obs_blocked = false;
+                self.obs_noted = false;
+            }
+            let want = self.cfg.en_directo.automatico && obs_open && !self.obs_blocked;
+            if want && self.obs.is_none() && !self.obs_waiting {
+                let password = crate::secret::load_from(crate::settingsmodel::Secret::Obs);
+                self.obs = Some(crate::live::ObsWatch::start(
+                    main_hwnd(),
+                    WM_APP_OBS,
+                    self.cfg.en_directo.puerto,
+                    password,
+                ));
+            } else if !want {
+                self.obs = None;
+                self.obs_waiting = false;
+                unsafe {
+                    let _ = KillTimer(Some(main_hwnd()), TIMER_OBS);
+                }
+                if self.live_obs {
+                    self.live_obs = false;
+                    self.live_changed();
+                }
+            }
+        }
+
+        /// New password or settings: connect again from scratch.
+        fn restart_obs_watch(&mut self) {
+            self.obs = None;
+            self.obs_blocked = false;
+            self.obs_waiting = false;
+            unsafe {
+                let _ = KillTimer(Some(main_hwnd()), TIMER_OBS);
+            }
+            self.sync_obs_watch();
+        }
+
+        fn obs_message(&mut self, wp: usize, lp: isize) {
+            if lp == crate::live::STATE {
+                let live = wp == 1;
+                if live != self.live_obs {
+                    self.live_obs = live;
+                    self.live_changed();
+                }
+                return;
+            }
+            // The connection ended.
+            self.obs = None;
+            if self.live_obs {
+                self.live_obs = false;
+                self.live_changed();
+            }
+            match wp {
+                // Closed, NoServer, Error: OBS may still be starting; try again later.
+                0 | 1 | 5 => {
+                    if wp == 1 && !self.obs_noted {
+                        self.obs_noted = true;
+                        crate::log!(
+                            "OBS está abierto pero su servidor WebSocket no responde (en OBS: Herramientas › Ajustes del servidor WebSocket)"
+                        );
+                    }
+                    if self.status.as_ref().is_some_and(|s| s.obs) {
+                        self.obs_waiting = true;
+                        unsafe {
+                            SetTimer(Some(main_hwnd()), TIMER_OBS, OBS_RETRY_MS, None);
+                        }
+                    }
+                }
+                2 => {
+                    self.obs_blocked = true;
+                    crate::log!("OBS pide contraseña: pégala en Ajustes › Atajos y directo");
+                }
+                3 => {
+                    self.obs_blocked = true;
+                    crate::log!(
+                        "La contraseña de OBS no es correcta: vuelve a pegarla en Ajustes › Atajos y directo"
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        fn toggle_live(&mut self) {
+            self.live_manual = !self.live_manual;
+            self.live_changed();
+        }
+
+        /// "En directo" went on or off: icon on the bar, captures, game mode.
+        fn live_changed(&mut self) {
+            let live = self.is_live();
+            LIVE_MENU.store(
+                if self.live_obs {
+                    2
+                } else {
+                    u8::from(self.live_manual)
+                },
+                Ordering::Relaxed,
+            );
+            if live == self.live_since.is_some() {
+                return;
+            }
+            if live {
+                let how = if self.live_obs { "OBS" } else { "a mano" };
+                crate::log!("En directo ({how})");
+                self.live_since = Some(Instant::now());
+            } else {
+                let mins = self
+                    .live_since
+                    .map(|t| t.elapsed().as_secs() / 60)
+                    .unwrap_or(0);
+                crate::log!("Fin del directo ({mins} min)");
+                self.live_since = None;
+            }
+            let ctx = Ctx {
+                gfx: &self.gfx,
+                logo: &self.logo,
+                apps: &self.apps,
+                running: &self.running,
+                attention: &self.attention,
+            };
+            for b in &mut self.bars {
+                b.set_live(live, &ctx);
+            }
+            self.apply_capture();
+            self.clip_redraw();
+            unsafe {
+                let _ = PostMessageW(Some(main_hwnd()), WM_APP_EVAL, WPARAM(0), LPARAM(0));
             }
         }
 
@@ -1970,11 +2725,21 @@ mod app {
                 .status
                 .as_ref()
                 .is_some_and(|s| s.sleeping_monitor.is_some());
-            if self.cfg.lanzador.tecla_windows && !gaming && self.launcher.is_some() {
-                crate::winkey::enable(main_hwnd(), WM_APP_LAUNCHER);
-            } else {
-                crate::winkey::disable();
+            use crate::winkey::*;
+            let mut f = 0;
+            if self.cfg.lanzador.tecla_windows && self.launcher.is_some() {
+                f |= WINKEY;
             }
+            if self.cfg.alt_tab.activo {
+                f |= ALTTAB;
+            }
+            if self.cfg.portapapeles.activo {
+                f |= CLIPBOARD;
+            }
+            if self.cfg.portapapeles.texto_de_pantalla {
+                f |= SNIP;
+            }
+            set(main_hwnd(), WM_APP_LAUNCHER, if gaming { 0 } else { f });
         }
 
         /// Saves a new pinned list and refreshes the bars and the launcher.
@@ -2215,6 +2980,7 @@ mod app {
                 CMD_FOLDER => shell_open(&dir.to_string_lossy()),
                 CMD_USAGE => message_box(&self.usage_report()),
                 CMD_RECORD => self.toggle_recording(),
+                CMD_LIVE => self.toggle_live(),
                 CMD_AUTOSTART => crate::autostart::set(!crate::autostart::is_enabled()),
                 CMD_TASKBAR => self.toggle_taskbar_peek(),
                 CMD_EXIT => unsafe { PostQuitMessage(0) },
@@ -2824,6 +3590,16 @@ mod app {
             item(CMD_RECORD, w!("Grabar consumo (cada minuto)"), rec);
             item(CMD_LOG, w!("Ver registro"), MF_STRING);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            match LIVE_MENU.load(Ordering::Relaxed) {
+                2 => item(
+                    CMD_LIVE,
+                    w!("En directo (lo detecta OBS)"),
+                    MF_CHECKED | MF_GRAYED,
+                ),
+                1 => item(CMD_LIVE, w!("En directo"), MF_CHECKED),
+                _ => item(CMD_LIVE, w!("En directo"), MF_UNCHECKED),
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             item(CMD_EXIT, w!("Salir de SharkCustom"), MF_STRING);
             let _ = SetForegroundWindow(owner);
             let cmd = TrackPopupMenu(
@@ -2945,6 +3721,21 @@ mod app {
                                 let _ = KillTimer(Some(hwnd), crate::gfx::RETIRE_TIMER);
                             }
                         }
+                    }
+                    TIMER_PASTE => {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_PASTE);
+                        }
+                        crate::clipboard::send_paste();
+                    }
+                    TIMER_OBS => {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_OBS);
+                        }
+                        with_app(|a| {
+                            a.obs_waiting = false;
+                            a.sync_obs_watch();
+                        });
                     }
                     TIMER_FIT => {
                         unsafe {
@@ -3160,26 +3951,56 @@ mod app {
                 }
                 LRESULT(0)
             }
-            WM_APP_LAUNCHER if lp.0 == 1 => {
-                // Win+1…9: that app on the bar (Shift: a new window).
-                with_app(|a| {
-                    a.close_preview();
-                    if let Some(app) = a.apps.get(wp.0 & 0xFF) {
-                        if wp.0 & 0x100 != 0 {
-                            apps::launch_new(app);
-                        } else {
-                            apps::activate_or_launch(app, &a.running);
-                        }
-                    }
-                });
-                LRESULT(0)
-            }
             WM_APP_LAUNCHER => {
-                with_app(|a| a.toggle_launcher(None));
+                use crate::winkey::Shortcut;
+                match crate::winkey::decode(wp, lp) {
+                    Some(Shortcut::Launcher) => {
+                        with_app(|a| a.toggle_launcher(None));
+                    }
+                    Some(Shortcut::App(i, new)) => {
+                        // Win+1…9: that app on the bar (Shift: a new window).
+                        with_app(|a| {
+                            a.close_preview();
+                            if let Some(app) = a.apps.get(i) {
+                                if new {
+                                    apps::launch_new(app);
+                                } else {
+                                    apps::activate_or_launch(app, &a.running);
+                                }
+                            }
+                        });
+                    }
+                    Some(Shortcut::Switch(k)) => {
+                        with_app(|a| a.switch_key(k));
+                    }
+                    Some(Shortcut::Clipboard) => {
+                        with_app(|a| a.toggle_clip_panel());
+                    }
+                    Some(Shortcut::Snip) => {
+                        with_app(|a| a.start_snip());
+                    }
+                    None => {}
+                }
                 LRESULT(0)
             }
             WM_APP_NOTE => {
                 with_app(|a| a.note_arrived());
+                LRESULT(0)
+            }
+            WM_CLIPBOARDUPDATE_ => {
+                with_app(|a| a.clip_copied());
+                LRESULT(0)
+            }
+            WM_APP_OBS => {
+                with_app(|a| a.obs_message(wp.0, lp.0));
+                LRESULT(0)
+            }
+            WM_APP_SNIP => {
+                with_app(|a| a.snip_done(wp.0 == 1));
+                LRESULT(0)
+            }
+            WM_APP_OCR => {
+                with_app(|a| a.ocr_message(wp.0, lp.0));
                 LRESULT(0)
             }
             WM_APP_AI => {
@@ -3433,6 +4254,16 @@ mod app {
                     with_app(|a| a.toggle_calendar(left, bottom, scale));
                     return LRESULT(0);
                 }
+                if let Some((Some(Click::Island), _)) = res {
+                    // The docked island's space on the bar: one click opens its
+                    // panel, the next one closes it.
+                    with_app(|a| {
+                        if a.island.as_ref().is_some_and(|i| i.docked) {
+                            a.open_from_island(false);
+                        }
+                    });
+                    return LRESULT(0);
+                }
                 if let Some((Some(Click::Bell), _)) = res {
                     with_app(|a| {
                         a.close_calendar();
@@ -3601,6 +4432,139 @@ mod app {
                 if let Some(act) = act {
                     launcher_do(act);
                 }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    unsafe extern "system" fn switcher_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_TIMER if wp.0 == crate::switcher::TIMER_SHOW => {
+                with_app(|a| {
+                    if let Some(s) = &mut a.switcher {
+                        s.show(&a.gfx);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(s) = &mut a.switcher {
+                        s.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(act) = a.switcher.as_ref().and_then(|s| s.act_at(x, y)) {
+                        a.switcher_act(act);
+                    }
+                });
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    unsafe extern "system" fn clip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    with_app(|a| a.hide_clip_panel());
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let vk = wp.0 as u16;
+                let k = with_app(|a| a.with_clip_panel(|p, g, v| p.on_key(vk, g, v))).flatten();
+                if let Some(k) = k {
+                    with_app(|a| a.clip_key(k));
+                }
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                let c = wp.0 as u32;
+                with_app(|a| a.with_clip_panel(|p, g, v| p.on_char(c, g, v)));
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                with_app(|a| a.with_clip_panel(|p, g, v| p.wheel(delta, g, v)));
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| a.with_clip_panel(|p, g, v| p.hover(x, y, g, v)));
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                let act = with_app(|a| a.with_clip_panel(|p, g, v| p.click(x, y, g, v)))
+                    .flatten()
+                    .flatten();
+                if let Some(act) = act {
+                    with_app(|a| a.clip_act(act));
+                }
+                LRESULT(0)
+            }
+            WM_DROPFILES => {
+                // A PDF or a picture dropped on the panel: read its text.
+                use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+                let drop = HDROP(wp.0 as *mut _);
+                let mut buf = [0u16; 1024];
+                let n = unsafe { DragQueryFileW(drop, 0, Some(&mut buf)) } as usize;
+                unsafe { DragFinish(drop) };
+                if n > 0 {
+                    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+                    with_app(|a| {
+                        a.hide_clip_panel();
+                        a.ocr_file(path);
+                    });
+                }
+                LRESULT(0)
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
+
+    unsafe extern "system" fn card_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_TIMER if wp.0 == crate::snip::TIMER_CLOSE => {
+                with_app(|a| {
+                    if let Some(c) = &mut a.card {
+                        c.hide(&a.gfx);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(c) = &mut a.card {
+                        c.touch();
+                        c.hover(&a.gfx, x, y);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| {
+                    if let Some(act) = a.card.as_ref().and_then(|c| c.act_at(x, y)) {
+                        a.card_act(act);
+                    }
+                });
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -3963,6 +4927,25 @@ mod app {
     }
 
     /// Local time now, in minutes since 1970-01-01 (as events count it).
+    /// Seconds since 1970 (UTC), for the clipboard history.
+    fn unix_now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    /// Folder with the clipboard history and its pictures.
+    fn clip_dir() -> std::path::PathBuf {
+        config::data_dir().join("portapapeles")
+    }
+
+    fn load_clip() -> crate::cliphist::History {
+        std::fs::read_to_string(clip_dir().join("portapapeles.json"))
+            .map(|t| crate::cliphist::History::from_json(&t))
+            .unwrap_or_default()
+    }
+
     fn now_abs() -> i64 {
         let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         crate::events::days_from_civil((t.wYear as i32, t.wMonth as u32, t.wDay as u32)) * 1440
