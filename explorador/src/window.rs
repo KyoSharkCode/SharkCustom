@@ -22,7 +22,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("KyoSumiVT.SharkFiles");
 const WM_WALLPAPER: u32 = WM_APP + 2;
-const MIN_SIZE: (f32, f32) = (680.0, 440.0);
+const MIN_SIZE: (f32, f32) = (680.0, 540.0);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -103,10 +103,18 @@ pub fn main() {
         if OleInitialize(None).is_err() {
             return;
         }
+        if args.first().is_some_and(|a| a == "--predeterminado") {
+            let on = args.get(1).is_none_or(|a| a != "no");
+            std::process::exit(crate::default::set(on).is_err() as i32);
+        }
         if args.first().is_some_and(|a| a.starts_with("--")) {
             std::process::exit(crate::check::main(&args));
         }
-        let start = args.first().map(PathBuf::from).filter(|p| p.is_dir());
+        crate::default::refresh();
+        let start = args
+            .first()
+            .map(|a| crate::model::folder_arg(a))
+            .filter(|p| p.is_dir());
         if hand_over(start.as_ref()) {
             return;
         }

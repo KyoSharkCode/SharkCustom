@@ -8,6 +8,7 @@ using System; using System.Runtime.InteropServices;
 public static class U {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 }
@@ -76,8 +77,48 @@ Start-Sleep 10
 $p.Refresh(); $b = $p.TotalProcessorTime.TotalMilliseconds
 "En reposo: {0:N0} ms de procesador en 10 s, {1:N0} MB de memoria privada" -f ($b - $a), ($p.PrivateMemorySize64 / 1MB)
 Check (($b - $a) -lt 200) "en reposo no trabaja"
+
+# The switch: Ajustes, and then SharkFiles in its last row.
+function Reg-State { (& reg query "HKCU\Software\Classes" /s 2>$null | Out-String) -replace "\r", "" }
+$before = Reg-State
+$copy = Join-Path $env:LOCALAPPDATA "KyoSumiVT\SharkFiles\SharkFiles.exe"
+[U]::SetForegroundWindow($h) | Out-Null
+$right = 10 + 970
+Move-To ($right - 160) (10 + 27); Button 2; Button 4; Start-Sleep 1
+Shot "24-ajustes"
+Move-To ($right - 130) (10 + 58 + 407); Button 2; Button 4; Start-Sleep 2
+Shot "25-predeterminado"
+Check (Test-Path $copy) "la copia queda en su sitio fijo"
 $p.CloseMainWindow() | Out-Null
 Check ($p.WaitForExit(5000)) "se cierra bien"
+
+function Open-One { Get-Process SharkFiles -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $copy } }
+function Close-One { Open-One | ForEach-Object { $_.CloseMainWindow() | Out-Null; $_.WaitForExit(5000) | Out-Null } }
+function Last { (Select-String -Path "$data/ajustes.toml" -Pattern "^ultima").Line }
+Start-Process $dir; Start-Sleep 4
+Check (Open-One) "una carpeta se abre en SharkFiles"
+Shot "26-carpeta"; Close-One
+Check ((Last) -like "*sharkfiles-ventana*") "se abre en esa carpeta"
+Start-Process "C:\"; Start-Sleep 4
+Check (Open-One) "un disco se abre en SharkFiles"
+Close-One
+Check ((Last) -match "C:\\+['""]$") "se abre en ese disco"
+function Win-E {
+  [U]::keybd_event(0x5B, 0, 0, [IntPtr]::Zero); [U]::keybd_event(0x45, 0, 0, [IntPtr]::Zero)
+  [U]::keybd_event(0x45, 0, 2, [IntPtr]::Zero); [U]::keybd_event(0x5B, 0, 2, [IntPtr]::Zero); Start-Sleep 5
+}
+Win-E; Shot "27-win-e"
+Check (Open-One) "Win+E abre SharkFiles"
+Close-One
+
+$q = Start-Process $Exe -ArgumentList "--predeterminado", "no" -Wait -PassThru
+Check ($q.ExitCode -eq 0) "se puede apagar"
+Check ((Reg-State) -eq $before) "al apagarlo, el registro queda como estaba"
+Start-Process $dir; Start-Sleep 4
+Check (-not (Open-One)) "las carpetas vuelven al Explorador de Windows"
+Win-E; Shot "28-apagado"
+Check (-not (Open-One)) "Win+E vuelve al Explorador de Windows"
+
 Get-Content "$data/ajustes.toml" | Select-Object -First 14
 if (Test-Path "$data/registro.log") { Get-Content "$data/registro.log" -Encoding utf8 }
 Remove-Item $dir, $data -Recurse -Force

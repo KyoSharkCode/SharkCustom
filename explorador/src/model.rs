@@ -282,6 +282,16 @@ pub fn transferable(items: &[PathBuf], dest: &Path, moving: bool) -> Vec<PathBuf
         .collect()
 }
 
+/// The folder in a command line. Windows writes a drive as `"C:\"`, where the
+/// last quote ends up inside the text.
+pub fn folder_arg(s: &str) -> PathBuf {
+    let s = s.trim_end_matches('"');
+    if s.ends_with(':') {
+        return format!("{s}\\").into();
+    }
+    s.into()
+}
+
 /// The path as clickable pieces: ("R:", R:\), ("Videos", R:\Videos)...
 pub fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
     let mut v: Vec<(String, PathBuf)> = path
@@ -551,6 +561,13 @@ mod tests {
             hour,
             minute,
         }
+    }
+
+    #[test]
+    fn folders_from_the_command_line() {
+        assert_eq!(folder_arg("C:\""), PathBuf::from("C:\\"));
+        assert_eq!(folder_arg("R:\\"), PathBuf::from("R:\\"));
+        assert_eq!(folder_arg("C:\\Mis cosas"), PathBuf::from("C:\\Mis cosas"));
     }
 
     #[test]

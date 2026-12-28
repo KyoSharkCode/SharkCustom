@@ -58,6 +58,8 @@ pub enum Act {
     Theme(&'static str),
     Accent(&'static str),
     Folders(&'static str),
+    /// Whether SharkFiles opens folders and Win+E.
+    Default(bool),
     /// The slider for the size of the grid's pictures.
     IconSize,
     FolderColor(usize),
@@ -236,6 +238,8 @@ pub struct App {
     press: Press,
     /// Rubber band in the content of a pane: start and end.
     pub band: Option<(usize, f32, f32, f32, f32)>,
+    /// Folders and Win+E open here.
+    pub is_default: bool,
     pub search_focus: bool,
     pub rename: Option<Rename>,
     pub rename_box: Rect,
@@ -300,6 +304,7 @@ impl App {
             hover: None,
             press: Press::None,
             band: None,
+            is_default: crate::default::is_on(),
             search_focus: false,
             rename: None,
             rename_box: Rect::default(),
@@ -1334,6 +1339,25 @@ impl App {
         }
     }
 
+    fn make_default(&mut self, on: bool) {
+        if on == self.is_default {
+            return;
+        }
+        let r = crate::default::set(on);
+        self.is_default = crate::default::is_on();
+        match r {
+            Ok(()) if on => self.say("Tus carpetas y Win+E ahora se abren aquí", false),
+            Ok(()) => self.say(
+                "Las carpetas y Win+E vuelven al Explorador de Windows",
+                false,
+            ),
+            Err(e) => {
+                crate::log!("No pude cambiar el explorador predeterminado: {e}");
+                self.say(format!("No pude hacer el cambio: {}", e.message()), true);
+            }
+        }
+    }
+
     /// Changes the size of the grid's pictures, keeping the place.
     pub fn set_icons(&mut self, percent: f32) {
         let new = settings::icon_size(percent);
@@ -1401,7 +1425,11 @@ impl App {
                 self.panes.iter_mut().for_each(|p| p.scroll = 0.0);
                 self.save();
             }
-            Act::LookMenu => self.panel = Panel::Look,
+            Act::LookMenu => {
+                self.is_default = crate::default::is_on();
+                self.panel = Panel::Look;
+            }
+            Act::Default(on) => self.make_default(on),
             Act::Minimize => self.effects.push(Effect::Minimize),
             Act::Maximize => self.effects.push(Effect::Maximize),
             Act::Close => self.effects.push(Effect::Close),

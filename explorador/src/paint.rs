@@ -367,7 +367,7 @@ impl App {
             k.fill(r, 10.0, th::ink(0.06));
         }
         k.text(
-            "Aspecto",
+            "Ajustes",
             14.0,
             Weight::Medium,
             Align::Center,
@@ -1302,7 +1302,7 @@ impl App {
                 self.panel = Panel::Menu { items, x, y: r.top };
             }
             Panel::Look => {
-                let r = xywh((w - 18.0 - 412.0).max(8.0), 58.0, 412.0, 388.0);
+                let r = xywh((w - 18.0 - 412.0).max(8.0), 58.0, 412.0, 444.0);
                 base(r);
                 self.hit_area(r, Act::Inert);
                 self.panel = Panel::Look;
@@ -1312,7 +1312,7 @@ impl App {
                     k.text(s, 13.0, Weight::Normal, Align::Left, t, th::soft(1.0));
                 };
                 let t = xywh(x, r.top + 14.0, 300.0, 22.0);
-                k.text("Aspecto", 14.0, Weight::Bold, Align::Left, t, th::text(1.0));
+                k.text("Ajustes", 14.0, Weight::Bold, Align::Left, t, th::text(1.0));
                 let mut y = r.top + 46.0;
                 head("Carpetas", y);
                 y += 24.0;
@@ -1391,6 +1391,14 @@ impl App {
                     self.pill(xywh(px, y, pw, 34.0), label, c, on, Act::Accent(id));
                     px += pw + 8.0;
                 }
+                y += 48.0;
+                head("Abrir las carpetas y Win+E con", y);
+                y += 24.0;
+                let on = self.is_default;
+                let b = xywh(x, y, 180.0, 34.0);
+                self.pill(b, "Explorador de Windows", None, !on, Act::Default(false));
+                let b = xywh(x + 188.0, y, 188.0, 34.0);
+                self.pill(b, "SharkFiles", None, on, Act::Default(true));
             }
             Panel::FolderLook(path) => self.folder_look_panel(path, w, h, base),
         }

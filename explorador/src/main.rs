@@ -18,6 +18,8 @@ mod app;
 #[cfg(windows)]
 mod check;
 #[cfg(windows)]
+mod default;
+#[cfg(windows)]
 #[allow(dead_code)]
 #[path = "../../src/gfx.rs"]
 mod gfx;

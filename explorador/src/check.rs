@@ -374,7 +374,7 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.apply_theme();
     s.shot(out, "14-cajon")?;
     s.app.set.carpetas = "asoman".into();
-    s.app.size = (680.0, 440.0);
+    s.app.size = (680.0, 540.0);
     s.shot(out, "15-pequena")?;
     s.app.size = (1360.0, 850.0);
     s.app.scale = 1.5;
