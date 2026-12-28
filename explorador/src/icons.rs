@@ -32,6 +32,10 @@ pub const MAX: &str = "M5 5h14v14H5Z";
 pub const RESTORE: &str = "M5 8h11v11H5ZM8 8V5h11v11h-3";
 pub const CLOSE: &str = "M6 6l12 12M18 6L6 18";
 pub const CHECK: &str = "M5 12.500l4.5 4.500L19 7.5";
+pub const PAUSE: &str = "M7.5 6h3v12h-3ZM13.5 6h3v12h-3Z";
+pub const SPEAKER: &str =
+    "M4 9.5v5h3.5l4.5 4v-13l-4.5 4ZM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11";
+pub const MUTE: &str = "M4 9.5v5h3.5l4.5 4v-13l-4.5 4ZM16 9.5l5 5M21 9.5l-5 5";
 pub const PLAY: &str = "M9 6l10 6-10 6Z";
 
 /// Symbols a folder can wear: (id, name, icon).

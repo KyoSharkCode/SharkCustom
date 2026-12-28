@@ -19,11 +19,15 @@ pub struct Settings {
     /// Size of the pictures in the grid, in percent (see `icon_size`).
     pub iconos: u32,
     pub dos_carpetas: bool,
+    /// Of the videos and songs in the quick view, in percent.
+    pub volumen: u32,
     pub ver_ocultos: bool,
     pub ultima: String,
     /// x, y, width, height in pixels.
     pub ventana: Option<[i32; 4]>,
     pub maximizada: bool,
+    /// "Ahora no" to installing it: not asked again (it is still in Ajustes).
+    pub sin_instalar: bool,
     pub fijadas: Vec<PathBuf>,
     pub de_paso: Vec<PathBuf>,
     /// Folder looks, by lower-case path.
@@ -46,10 +50,12 @@ impl Default for Settings {
             vista: "cuadricula".into(),
             iconos: 70,
             dos_carpetas: false,
+            volumen: 70,
             ver_ocultos: false,
             ultima: String::new(),
             ventana: None,
             maximizada: false,
+            sin_instalar: false,
             fijadas: Vec::new(),
             de_paso: Vec::new(),
             aspecto: BTreeMap::new(),

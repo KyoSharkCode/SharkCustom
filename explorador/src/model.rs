@@ -31,6 +31,11 @@ impl Kind {
             Kind::Other => "Archivo",
         }
     }
+
+    /// Whether the quick view can play it.
+    pub fn plays(self) -> bool {
+        matches!(self, Kind::Video | Kind::Audio)
+    }
 }
 
 pub fn extension(name: &str) -> String {
@@ -170,6 +175,21 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
+/// "0:07", "12:30" or "1:02:03".
+pub fn time_text(seconds: f64) -> String {
+    let s = if seconds.is_finite() {
+        seconds as u64
+    } else {
+        0
+    };
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
 pub fn count_text(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -280,6 +300,16 @@ pub fn transferable(items: &[PathBuf], dest: &Path, moving: bool) -> Vec<PathBuf
         .filter(|p| !(moving && p.parent().is_some_and(|d| same_path(d, dest))))
         .cloned()
         .collect()
+}
+
+/// The folder in a command line. Windows writes a drive as `"C:\"`, where the
+/// last quote ends up inside the text.
+pub fn folder_arg(s: &str) -> PathBuf {
+    let s = s.trim_end_matches('"');
+    if s.ends_with(':') {
+        return format!("{s}\\").into();
+    }
+    s.into()
 }
 
 /// The path as clickable pieces: ("R:", R:\), ("Videos", R:\Videos)...
@@ -551,6 +581,21 @@ mod tests {
             hour,
             minute,
         }
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!(time_text(7.9), "0:07");
+        assert_eq!(time_text(750.0), "12:30");
+        assert_eq!(time_text(3723.0), "1:02:03");
+        assert_eq!(time_text(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn folders_from_the_command_line() {
+        assert_eq!(folder_arg("C:\""), PathBuf::from("C:\\"));
+        assert_eq!(folder_arg("R:\\"), PathBuf::from("R:\\"));
+        assert_eq!(folder_arg("C:\\Mis cosas"), PathBuf::from("C:\\Mis cosas"));
     }
 
     #[test]

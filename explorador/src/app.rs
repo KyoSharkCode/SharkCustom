@@ -5,6 +5,7 @@
 use crate::field::{Field, Move};
 use crate::gfx::{Gfx, Surface};
 use crate::kit::{Kit, Rect, inside};
+use crate::media::{Media, Stage};
 use crate::model::{self, Dir, Entry, Grid, Kind, Selection, Sort};
 use crate::ops::{self, Op};
 use crate::settings::{self, Look, Settings};
@@ -20,10 +21,15 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::core::HRESULT;
 
 pub const TOAST_TIMER: usize = 1;
+pub const PLAY_TIMER: usize = 0x5F01;
+
+pub const INSTALLED: &str = "Listo: SharkFiles ya está en tu menú Inicio";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -58,11 +64,24 @@ pub enum Act {
     Theme(&'static str),
     Accent(&'static str),
     Folders(&'static str),
+    /// Whether SharkFiles opens folders and Win+E.
+    Default(bool),
+    Install,
+    /// "Ahora no" to installing it.
+    NotNow,
     /// The slider for the size of the grid's pictures.
     IconSize,
     FolderColor(usize),
     FolderSymbol(&'static str),
     QuickText,
+    /// Plays or pauses what the quick view shows.
+    Play,
+    /// Opens the quick view playing.
+    PlayItem,
+    /// The slider for the position, and the one for the volume.
+    Seek,
+    Volume,
+    Mute,
     QuickCopy,
     QuickOpen,
     QuickClose,
@@ -123,6 +142,8 @@ pub enum Panel {
     },
     Look,
     FolderLook(PathBuf),
+    /// The first start: whether to install it.
+    Install,
 }
 
 #[derive(Default)]
@@ -177,6 +198,7 @@ pub struct Quick {
     pub view: Rect,
     pub scroll: f32,
     pub sel: (u32, u32),
+    pub media: Option<Media>,
 }
 
 pub enum Cached<T> {
@@ -205,6 +227,8 @@ enum Press {
     Text,
     Field,
     IconSize,
+    Seek,
+    Volume,
     Scroll {
         pane: usize,
         y: f32,
@@ -236,11 +260,19 @@ pub struct App {
     press: Press,
     /// Rubber band in the content of a pane: start and end.
     pub band: Option<(usize, f32, f32, f32, f32)>,
+    /// Folders and Win+E open here.
+    pub is_default: bool,
+    pub installed: bool,
     pub search_focus: bool,
     pub rename: Option<Rename>,
     pub rename_box: Rect,
     /// Where the size slider runs, set by the drawing code.
     pub size_track: Rect,
+    pub seek_track: Rect,
+    pub volume_track: Rect,
+    pub muted: bool,
+    /// Where the video shows, until nothing is drawn over it any more.
+    pub stage: Option<Rc<Stage>>,
     pub panel: Panel,
     pub quick: Option<Quick>,
     pub toast: Option<(String, bool)>,
@@ -255,6 +287,11 @@ pub struct App {
     pub closing: bool,
     /// Settings are not written while taking screenshots.
     pub test: bool,
+}
+
+/// How far along a slider `x` is, from 0 to 1.
+fn along(track: &Rect, x: f32) -> f32 {
+    ((x - track.left) / (track.right - track.left).max(1.0)).clamp(0.0, 1.0)
 }
 
 fn down(k: VIRTUAL_KEY) -> bool {
@@ -300,10 +337,16 @@ impl App {
             hover: None,
             press: Press::None,
             band: None,
+            is_default: crate::default::is_on(),
+            installed: crate::install::is_installed(),
             search_focus: false,
             rename: None,
             rename_box: Rect::default(),
             size_track: Rect::default(),
+            seek_track: Rect::default(),
+            volume_track: Rect::default(),
+            muted: false,
+            stage: None,
             panel: Panel::None,
             quick: None,
             toast: None,
@@ -814,7 +857,121 @@ impl App {
             view: Rect::default(),
             scroll: 0.0,
             sel: (0, 0),
+            media: None,
         });
+        self.redraw();
+    }
+
+    // ---------- Playing ----------
+
+    pub fn playing(&self) -> bool {
+        self.quick
+            .as_ref()
+            .and_then(|q| q.media.as_ref())
+            .is_some_and(Media::playing)
+    }
+
+    pub fn redraw_if_playing(&self) -> bool {
+        let on = self.playing();
+        if on {
+            self.redraw();
+        }
+        on
+    }
+
+    /// Starts, pauses or goes on.
+    fn play(&mut self) {
+        let id = self.next_seq();
+        let Some(q) = self.quick.as_mut().filter(|q| q.entry.kind.plays()) else {
+            return;
+        };
+        let r = match &q.media {
+            Some(m) => m.toggle(),
+            None => {
+                self.stage = None;
+                let video = q.entry.kind == Kind::Video;
+                Media::open(self.hwnd, id, &q.entry.path, video).and_then(|m| {
+                    m.volume(self.set.volumen, self.muted);
+                    m.play()?;
+                    self.stage = m.stage.clone();
+                    q.media = Some(m);
+                    Ok(())
+                })
+            }
+        };
+        if let Err(e) = r {
+            self.cannot_play(e.code());
+        }
+        unsafe { SetTimer(Some(self.hwnd), PLAY_TIMER, 200, None) };
+        self.redraw();
+    }
+
+    fn cannot_play(&mut self, e: HRESULT) {
+        crate::log!("No pude reproducir el archivo: {e:?} {}", e.message());
+        if let Some(q) = &mut self.quick {
+            q.media = None;
+        }
+        // The second one is what a song gives when there are no speakers at all.
+        let silent = [MF_E_NO_AUDIO_PLAYBACK_DEVICE, MF_E_CANNOT_CREATE_SINK];
+        let text = if silent.contains(&e) {
+            "No hay ninguna salida de sonido"
+        } else {
+            "Windows no puede reproducir este archivo aquí. Prueba con «Abrir»"
+        };
+        self.say(text, true);
+    }
+
+    /// An event of the player `id`.
+    pub fn media_event(&mut self, event: i32, id: u64) {
+        let media = self.quick.as_mut().and_then(|q| q.media.as_mut());
+        let Some(m) = media.filter(|m| m.id == id) else {
+            return;
+        };
+        let bad = match MF_MEDIA_ENGINE_EVENT(event) {
+            MF_MEDIA_ENGINE_EVENT_ERROR => Some(m.error()),
+            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => m.first_frame().err().map(|e| e.code()),
+            MF_MEDIA_ENGINE_EVENT_SEEKED => {
+                // The mouse went on while the player was jumping.
+                if let Some(to) = m.drag {
+                    m.seek(to);
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(e) = bad {
+            self.cannot_play(e);
+        }
+        self.redraw();
+    }
+
+    fn jump(&mut self, seconds: f64) {
+        if let Some(m) = self.quick.as_ref().and_then(|q| q.media.as_ref()) {
+            m.seek(m.position() + seconds);
+            self.redraw();
+        }
+    }
+
+    fn slide_seek(&mut self, x: f32) {
+        let k = along(&self.seek_track, x);
+        if let Some(m) = self.quick.as_mut().and_then(|q| q.media.as_mut())
+            && let Some(d) = m.length()
+        {
+            m.drag_to(d * k as f64);
+            self.redraw();
+        }
+    }
+
+    fn set_volume(&mut self, percent: f32) {
+        self.set.volumen = percent.round().clamp(0.0, 100.0) as u32;
+        self.muted = false;
+        self.volume_changed();
+    }
+
+    fn volume_changed(&mut self) {
+        if let Some(m) = self.quick.as_ref().and_then(|q| q.media.as_ref()) {
+            m.volume(self.set.volumen, self.muted);
+        }
         self.redraw();
     }
 
@@ -1141,6 +1298,14 @@ impl App {
                 self.press = Press::IconSize;
                 self.slide_size(x);
             }
+            Act::Seek => {
+                self.press = Press::Seek;
+                self.slide_seek(x);
+            }
+            Act::Volume => {
+                self.press = Press::Volume;
+                self.set_volume(along(&self.volume_track, x) * 100.0);
+            }
             Act::RenameField => {
                 if let (Some(i), Some(r)) = (self.rename_at(x), self.rename.as_mut()) {
                     r.field.place(i, shift);
@@ -1215,6 +1380,8 @@ impl App {
                 self.redraw();
             }
             Press::IconSize => self.slide_size(x),
+            Press::Seek => self.slide_seek(x),
+            Press::Volume => self.set_volume(along(&self.volume_track, x) * 100.0),
             Press::Scroll { pane, y: y0, from } => {
                 let p = &mut self.panes[*pane];
                 let view = p.view.bottom - p.view.top;
@@ -1252,8 +1419,14 @@ impl App {
     }
 
     pub fn mouse_up(&mut self) {
-        if matches!(self.press, Press::IconSize) {
+        if matches!(self.press, Press::IconSize | Press::Volume) {
             self.save();
+        }
+        if matches!(self.press, Press::Seek)
+            && let Some(m) = self.quick.as_mut().and_then(|q| q.media.as_mut())
+            && let Some(to) = m.drag.take()
+        {
+            m.seek(to);
         }
         if let Press::Item {
             single: Some((p, i)),
@@ -1334,6 +1507,42 @@ impl App {
         }
     }
 
+    fn install(&mut self) {
+        self.panel = Panel::None;
+        match crate::install::install() {
+            // The installed copy opens when this window closes.
+            Ok(()) if crate::install::restarts() => {
+                self.save();
+                self.effects.push(Effect::Close);
+            }
+            Ok(()) => self.say(INSTALLED, false),
+            Err(e) => {
+                crate::log!("No pude instalar el programa: {e}");
+                self.say(format!("No pude instalarlo: {}", e.message()), true);
+            }
+        }
+        self.installed = crate::install::is_installed();
+    }
+
+    fn make_default(&mut self, on: bool) {
+        if on == self.is_default {
+            return;
+        }
+        let r = crate::default::set(on);
+        self.is_default = crate::default::is_on();
+        match r {
+            Ok(()) if on => self.say("Tus carpetas y Win+E ahora se abren aquí", false),
+            Ok(()) => self.say(
+                "Las carpetas y Win+E vuelven al Explorador de Windows",
+                false,
+            ),
+            Err(e) => {
+                crate::log!("No pude cambiar el explorador predeterminado: {e}");
+                self.say(format!("No pude hacer el cambio: {}", e.message()), true);
+            }
+        }
+    }
+
     /// Changes the size of the grid's pictures, keeping the place.
     pub fn set_icons(&mut self, percent: f32) {
         let new = settings::icon_size(percent);
@@ -1353,7 +1562,7 @@ impl App {
 
     fn slide_size(&mut self, x: f32) {
         let (t, (min, max)) = (self.size_track, settings::ICONS);
-        let k = ((x - t.left) / (t.right - t.left).max(1.0)).clamp(0.0, 1.0);
+        let k = along(&t, x);
         self.set_icons(min as f32 + k * (max - min) as f32);
     }
 
@@ -1367,6 +1576,10 @@ impl App {
 
     pub fn wheel(&mut self, x: f32, y: f32, notches: f32) {
         let dy = -notches * 90.0;
+        if self.quick.as_ref().is_some_and(|q| q.entry.kind.plays()) {
+            self.set_volume(self.set.volumen as f32 + notches * 5.0);
+            return self.save();
+        }
         if self.quick.is_some() {
             return self.quick_scroll(dy);
         }
@@ -1401,7 +1614,19 @@ impl App {
                 self.panes.iter_mut().for_each(|p| p.scroll = 0.0);
                 self.save();
             }
-            Act::LookMenu => self.panel = Panel::Look,
+            Act::LookMenu => {
+                self.is_default = crate::default::is_on();
+                self.installed = crate::install::is_installed();
+                self.panel = Panel::Look;
+            }
+            Act::Default(on) => self.make_default(on),
+            Act::Install => self.install(),
+            Act::NotNow => {
+                self.panel = Panel::None;
+                self.set.sin_instalar = true;
+                self.save();
+                self.say("Cuando quieras, está en Ajustes", false);
+            }
             Act::Minimize => self.effects.push(Effect::Minimize),
             Act::Maximize => self.effects.push(Effect::Maximize),
             Act::Close => self.effects.push(Effect::Close),
@@ -1450,6 +1675,15 @@ impl App {
             }
             Act::FolderColor(c) => self.change_look(|l| l.color = Some(c)),
             Act::FolderSymbol(s) => self.change_look(|l| l.simbolo = Some(s.into())),
+            Act::Play => self.play(),
+            Act::PlayItem => {
+                self.open_quick();
+                self.play();
+            }
+            Act::Mute => {
+                self.muted = !self.muted;
+                self.volume_changed();
+            }
             Act::QuickCopy => self.quick_copy(),
             Act::QuickOpen => {
                 if let Some(q) = self.quick.take() {
@@ -1462,6 +1696,8 @@ impl App {
             | Act::Scroll(_)
             | Act::RenameField
             | Act::IconSize
+            | Act::Seek
+            | Act::Volume
             | Act::QuickText
             | Act::Shelf
             | Act::Inert => {}
@@ -1548,9 +1784,13 @@ impl App {
             return self.field_key(vk, ctrl, shift);
         }
         if self.quick.is_some() {
-            return self.quick_key(vk, ctrl);
+            return self.quick_key(vk, ctrl, shift);
         }
         if !matches!(self.panel, Panel::None) {
+            if vk == VK_RETURN && matches!(self.panel, Panel::Install) {
+                self.install();
+                return true;
+            }
             if vk == VK_ESCAPE {
                 self.panel = Panel::None;
             }
@@ -1621,7 +1861,7 @@ impl App {
         }
     }
 
-    fn quick_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
+    fn quick_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let text = matches!(self.quick.as_ref().map(|q| &q.shown), Some(Shown::Text));
         let page = self
             .quick
@@ -1630,6 +1870,10 @@ impl App {
         match vk {
             VK_SPACE | VK_ESCAPE => self.quick = None,
             VK_RETURN => self.act(Act::QuickOpen, 0.0, 0.0),
+            // Space closes, as in the other files.
+            VK_P | VK_MEDIA_PLAY_PAUSE => self.play(),
+            VK_LEFT if shift => self.jump(-5.0),
+            VK_RIGHT if shift => self.jump(5.0),
             VK_C if ctrl => self.quick_copy(),
             VK_A if ctrl && text => {
                 if let Some(q) = &mut self.quick {

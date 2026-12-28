@@ -344,6 +344,8 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.shot(out, "07-aspecto")?;
     s.app.panel = Panel::FolderLook(videos.join("El caso del flan"));
     s.shot(out, "08-color-y-simbolo")?;
+    s.app.panel = Panel::Install;
+    s.shot(out, "07b-instalar")?;
     s.app.panel = Panel::None;
     s.app.set.iconos = settings::ICONS.0;
     s.shot(out, "08b-iconos-minimos")?;
@@ -374,7 +376,7 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.apply_theme();
     s.shot(out, "14-cajon")?;
     s.app.set.carpetas = "asoman".into();
-    s.app.size = (680.0, 440.0);
+    s.app.size = (680.0, 540.0);
     s.shot(out, "15-pequena")?;
     s.app.size = (1360.0, 850.0);
     s.app.scale = 1.5;
