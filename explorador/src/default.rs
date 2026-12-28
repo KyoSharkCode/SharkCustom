@@ -243,5 +243,6 @@ fn turn_off() -> Result<()> {
         delete_value(OURS, name)?;
     }
     delete_empty(OURS);
+    delete_empty(OURS.trim_end_matches(r"\SharkFiles"));
     Ok(())
 }
