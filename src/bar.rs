@@ -98,6 +98,8 @@ pub struct Bar {
     full: bool,
     /// Tray button and clock at the foot (visible bar on the main monitor).
     foot: bool,
+    /// The island rests at the top of this bar: keep that space free.
+    island_slot: bool,
     pub level: Level,
     elems: Vec<(Kind, D2D_RECT_F)>,
     content: f32,
@@ -148,6 +150,7 @@ impl Bar {
             show_status: cfg.apariencia.mostrar_estado && primary,
             full,
             foot: primary && mode == Mode::Visible,
+            island_slot: primary && full && edge == Edge::Left && cfg.isla.mostrar,
             level: Level::Normal,
             elems: Vec::new(),
             content: 0.0,
@@ -238,7 +241,12 @@ impl Bar {
                 Kind::Clock,
             ]);
         }
-        let mut pos = pad;
+        // The docked island sits at the top (10 px down, 44 px tall): start below it.
+        let mut pos = if self.island_slot {
+            self.px(10.0 + 44.0 + 8.0)
+        } else {
+            pad
+        };
         let mut raw = Vec::new();
         for (i, k) in kinds.iter().enumerate() {
             if i > 0 && *k != Kind::Sep && kinds[i - 1] != Kind::Sep {
@@ -281,7 +289,13 @@ impl Bar {
             let clock_top = desk_top - gap - clock;
             let bell_top = clock_top - gap - tray;
             let tray_top = bell_top - gap - tray;
-            let sep_top = tray_top - sep;
+            let net_top = tray_top - gap - tray;
+            let vol_top = net_top - gap - tray;
+            let sep_top = vol_top - sep;
+            self.elems
+                .push((Kind::Volume, rect(pad, vol_top, pad + item, vol_top + tray)));
+            self.elems
+                .push((Kind::Net, rect(pad, net_top, pad + item, net_top + tray)));
             self.elems
                 .push((Kind::Sep, rect(pad, sep_top, pad + item, sep_top + sep)));
             self.elems

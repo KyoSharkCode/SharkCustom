@@ -215,6 +215,8 @@ mod app {
         preview_want: Option<(HWND, usize)>,
         /// Pinned app held down on a bar: (bar, app index now, press point, moved).
         drag: Option<(HWND, usize, (i32, i32), bool)>,
+        /// Tray button pressed while no icon had arrived yet: open once they do.
+        tray_pending: Option<(Anchor, f32, std::time::Instant)>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -372,6 +374,7 @@ mod app {
             preview: None,
             preview_want: None,
             drag: None,
+            tray_pending: None,
             logo: crate::logo::Logo {
                 style: crate::logo::Style::Grid,
                 image: None,
@@ -1073,6 +1076,14 @@ mod app {
         /// The tray icons changed: redraw the pill and the open panel.
         fn tray_changed(&mut self) {
             self.refresh_pill();
+            if let Some((anchor, scale, since)) = self.tray_pending
+                && !self.tray_icons().is_empty()
+            {
+                self.tray_pending = None;
+                if since.elapsed() < Duration::from_secs(3) {
+                    self.toggle_tray_panel(anchor, scale);
+                }
+            }
             let icons = self.tray_icons();
             if let Some(t) = &mut self.panel {
                 t.refresh(&self.gfx, &icons);
@@ -1571,6 +1582,25 @@ mod app {
                 });
             }
             let icons = self.tray_icons();
+            if icons.is_empty() {
+                // Nothing to show yet: ask the apps to send their icons again and open
+                // as soon as they arrive.
+                crate::log!(
+                    "Bandeja: sin iconos al abrir (bandeja propia {}); pido a las apps que los reenvíen",
+                    if self.tray.is_some() {
+                        "activa"
+                    } else {
+                        "apagada"
+                    }
+                );
+                if let Some(t) = &self.tray {
+                    t.announce();
+                } else {
+                    self.sync_tray();
+                }
+                self.tray_pending = Some((anchor, scale, std::time::Instant::now()));
+                return;
+            }
             if let Some(t) = &mut self.panel {
                 t.open(&self.gfx, &icons, anchor, scale);
             }
