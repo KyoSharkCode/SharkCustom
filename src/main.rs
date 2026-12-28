@@ -157,6 +157,8 @@ mod app {
     const TIMER_PREVIEW: usize = 10;
     /// Preview open: close it once the mouse is neither on it nor on its app.
     const TIMER_PREVIEW_CHECK: usize = 11;
+    /// New windows settle their own size and place first; then we check them.
+    const TIMER_FIT: usize = 12;
     /// Minutes between usage samples while recording.
     const RECORD_EVERY_MS: u32 = 60_000;
 
@@ -217,6 +219,8 @@ mod app {
         drag: Option<(HWND, usize, (i32, i32), bool)>,
         /// Tray button pressed while no icon had arrived yet: open once they do.
         tray_pending: Option<(Anchor, f32, std::time::Instant)>,
+        /// New windows to keep out from under the bars.
+        fit_pending: Vec<isize>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -375,6 +379,7 @@ mod app {
             preview_want: None,
             drag: None,
             tray_pending: None,
+            fit_pending: Vec::new(),
             logo: crate::logo::Logo {
                 style: crate::logo::Style::Grid,
                 image: None,
@@ -2636,6 +2641,32 @@ mod app {
                             }
                         }
                     }
+                    TIMER_FIT => {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_FIT);
+                        }
+                        with_app(|a| {
+                            for h in std::mem::take(&mut a.fit_pending) {
+                                let h = HWND(h as *mut _);
+                                let on_bar = |m: windows::Win32::Graphics::Gdi::HMONITOR| {
+                                    a.bars
+                                        .iter()
+                                        .any(|b| b.monitor == m && b.mode == Mode::Visible)
+                                };
+                                let mon = unsafe {
+                                    windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                                        h,
+                                        windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                                    )
+                                };
+                                if on_bar(mon) && apps::fit_into_work(h).is_some() {
+                                    crate::log!(
+                                        "Ventana nueva movida para que no quede bajo la barra"
+                                    );
+                                }
+                            }
+                        });
+                    }
                     TIMER_PREVIEW => {
                         unsafe {
                             let _ = KillTimer(Some(hwnd), TIMER_PREVIEW);
@@ -2896,6 +2927,10 @@ mod app {
                 const FLASH: usize = 0x8006;
                 const RUDE_ACTIVATED: usize = 0x8004;
                 let target = lp.0;
+                if wp.0 == HSHELL_WINDOWCREATED as usize {
+                    with_app(|a| a.fit_pending.push(target));
+                    unsafe { SetTimer(Some(hwnd), TIMER_FIT, 400, None) };
+                }
                 let changed = with_app(|a| match wp.0 {
                     FLASH => a.attention.insert(target),
                     w if w == HSHELL_WINDOWACTIVATED as usize
@@ -3256,6 +3291,14 @@ mod app {
     ) -> LRESULT {
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_TIMER if wp.0 == crate::previewpanel::TIMER_THUMBS => {
+                with_app(|a| {
+                    if let Some(p) = &mut a.preview {
+                        p.show_thumbs();
+                    }
+                });
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp.0);
                 with_app(|a| {

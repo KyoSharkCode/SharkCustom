@@ -540,3 +540,68 @@ unsafe extern "system" fn max_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
     }
     true.into()
 }
+
+/// A new ordinary window that pokes out of its monitor's work area (under one of
+/// our bars) is moved inside it, and shrunk if it is too big and can be resized,
+/// as Windows does with its own taskbar. Maximized, minimized, full-screen and
+/// caption-less windows are left alone. Returns the monitor it was fitted on.
+pub fn fit_into_work(h: HWND) -> Option<windows::Win32::Graphics::Gdi::HMONITOR> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let style = GetWindowLongW(h, GWL_STYLE) as u32;
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if style & WS_CAPTION.0 != WS_CAPTION.0 || ex & WS_EX_TOOLWINDOW.0 != 0 {
+            return None;
+        }
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let (_, work) = monitor_rects(mon);
+        let mut outer = RECT::default();
+        GetWindowRect(h, &mut outer).ok()?;
+        // What is seen: the window without its invisible resize borders.
+        let mut seen = outer;
+        let _ = DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut seen as *mut _ as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if seen.left >= work.left
+            && seen.top >= work.top
+            && seen.right <= work.right
+            && seen.bottom <= work.bottom
+        {
+            return None;
+        }
+        // Invisible borders on each side, kept around the new visible rectangle.
+        let (bl, bt, br, bb) = (
+            seen.left - outer.left,
+            seen.top - outer.top,
+            outer.right - seen.right,
+            outer.bottom - seen.bottom,
+        );
+        let resizable = style & WS_THICKFRAME.0 != 0;
+        let (mut w, mut hh) = (seen.right - seen.left, seen.bottom - seen.top);
+        if resizable {
+            w = w.min(work.right - work.left);
+            hh = hh.min(work.bottom - work.top);
+        }
+        let x = seen.left.clamp(work.left, (work.right - w).max(work.left));
+        let y = seen.top.clamp(work.top, (work.bottom - hh).max(work.top));
+        SetWindowPos(
+            h,
+            None,
+            x - bl,
+            y - bt,
+            w + bl + br,
+            hh + bt + bb,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+        .ok()?;
+        Some(mon)
+    }
+}

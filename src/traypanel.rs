@@ -95,6 +95,16 @@ impl TrayPanel {
         }
     }
 
+    /// The button the panel grows out of.
+    fn origin(&self) -> (i32, i32) {
+        match self.anchor {
+            Anchor::Below { right, top } => (right - (14.0 * self.scale).round() as i32, top),
+            Anchor::Beside { left, bottom } => {
+                crate::winutil::button_point(left, bottom, self.scale)
+            }
+        }
+    }
+
     pub fn open(&mut self, gfx: &Gfx, tray: &[Visible], anchor: Anchor, scale: f32) {
         self.anchor = anchor;
         self.scale = scale;
@@ -106,7 +116,7 @@ impl TrayPanel {
         let (w, h) = self.size();
         match gfx.surface(self.hwnd, w as u32, h as u32) {
             Ok(s) => {
-                gfx.pop_in(&s);
+                gfx.grow_in(&s, self.hwnd, self.origin());
                 self.surface = Some(s);
             }
             Err(e) => {
@@ -124,7 +134,7 @@ impl TrayPanel {
 
     pub fn close(&mut self, gfx: &Gfx) {
         if let Some(s) = self.surface.take() {
-            gfx.retire(self.hwnd, s);
+            gfx.retire_into(self.hwnd, s, self.origin());
         }
         self.icons.clear();
         self.cells.clear();

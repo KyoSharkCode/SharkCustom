@@ -145,7 +145,8 @@ pub fn uptime_text() -> String {
     let mins = unsafe { GetTickCount64() } / 60_000;
     let (d, h, m) = (mins / 1440, (mins / 60) % 24, mins % 60);
     if d > 0 {
-        format!("{d} d {h} h {m} min")
+        // Minutes would not fit beside days, and matter little by then.
+        format!("{d} d {h} h")
     } else if h > 0 {
         format!("{h} h {m} min")
     } else {

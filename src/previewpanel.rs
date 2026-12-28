@@ -21,6 +21,9 @@ const THUMB_H: f32 = 118.0;
 const TITLE_H: f32 = 28.0;
 const GAP: f32 = 8.0;
 const PER_ROW: usize = 4;
+/// Live pictures wait for the grow animation: DWM draws them outside our surface,
+/// so they would not follow its zoom.
+pub const TIMER_THUMBS: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -40,6 +43,8 @@ pub struct Preview {
     thumbs: Vec<isize>,
     hits: Vec<(D2D_RECT_F, Act)>,
     hover: Option<Act>,
+    /// Centre of the app icon it grows out of (screen pixels).
+    origin: (i32, i32),
 }
 
 impl Preview {
@@ -55,6 +60,7 @@ impl Preview {
             thumbs: Vec::new(),
             hits: Vec::new(),
             hover: None,
+            origin: (0, 0),
         }
     }
 
@@ -119,6 +125,7 @@ impl Preview {
             (anchor.left + anchor.right) / 2,
             (anchor.top + anchor.bottom) / 2,
         );
+        self.origin = (cx, cy);
         let (mut x, mut y) = match edge {
             Edge::Left => (anchor.right + gap, cy - hi / 2),
             Edge::Right => (anchor.left - gap - wi, cy - hi / 2),
@@ -130,13 +137,14 @@ impl Preview {
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, wi, hi, SWP_NOACTIVATE);
         }
+        let fresh = self.surface.is_none();
         match &mut self.surface {
             Some(s) => {
                 let _ = s.resize(wi as u32, hi as u32);
             }
             None => match gfx.surface(self.hwnd, wi as u32, hi as u32) {
                 Ok(s) => {
-                    gfx.pop_in(&s);
+                    gfx.grow_in(&s, self.hwnd, self.origin);
                     self.surface = Some(s);
                 }
                 Err(e) => {
@@ -146,16 +154,35 @@ impl Preview {
             },
         }
         self.draw(gfx);
-        self.register();
+        if fresh {
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_THUMBS, 260, None);
+            }
+        } else {
+            self.register();
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
     }
 
+    /// The grow animation ended: show the live pictures.
+    pub fn show_thumbs(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_THUMBS);
+        }
+        if self.is_open() && self.thumbs.is_empty() {
+            self.register();
+        }
+    }
+
     pub fn close(&mut self, gfx: &Gfx) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_THUMBS);
+        }
         self.unregister();
         if let Some(s) = self.surface.take() {
-            gfx.retire(self.hwnd, s);
+            gfx.retire_into(self.hwnd, s, self.origin);
         }
         self.app = None;
         self.wins.clear();
