@@ -2,12 +2,13 @@
 //! Anything that opens another window or runs its own message loop is left in
 //! `effects`, and `main.rs` runs it once this state is free again.
 
+use crate::batch::Mode;
 use crate::field::{Field, Move};
 use crate::gfx::{Gfx, Surface};
 use crate::kit::{Kit, Rect, inside};
 use crate::media::{Media, Stage};
 use crate::model::{self, Dir, Entry, Grid, Kind, Selection, Sort};
-use crate::ops::{self, Op};
+use crate::ops::{self, Op, Undo};
 use crate::settings::{self, Look, Settings};
 use crate::shell;
 use crate::theme;
@@ -26,6 +27,14 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::core::HRESULT;
+
+mod deep;
+mod many;
+mod tabs;
+
+pub use deep::{Hunt, Weigh};
+pub use many::Many;
+pub use tabs::Tab;
 
 pub const TOAST_TIMER: usize = 1;
 pub const PLAY_TIMER: usize = 0x5F01;
@@ -53,6 +62,18 @@ pub enum Act {
     /// The orders in a menu, where the buttons do not fit.
     SortMenu,
     RenameField,
+    /// Pane and tab.
+    Tab(usize, usize),
+    TabClose(usize, usize),
+    TabNew(usize),
+    Eject(PathBuf),
+    /// Whether to look in the whole computer.
+    Everywhere(usize, bool),
+    Weigh(usize),
+    WeighEnd(usize),
+    ManyMode(Mode),
+    ManyField(usize),
+    ManyApply,
     Shelf,
     ShelfRemove(usize),
     ShelfMove,
@@ -109,6 +130,13 @@ pub enum Cmd {
     Open,
     OpenWith,
     OpenOther,
+    OpenTab,
+    /// Goes to the folder of a result.
+    Reveal,
+    Weigh,
+    Eject,
+    Unpin,
+    Undo,
     Quick,
     Cut,
     Copy,
@@ -149,6 +177,8 @@ pub enum Panel {
     },
     Look,
     FolderLook(PathBuf),
+    /// New names for several files.
+    Many(Box<Many>),
     /// The first start: whether to install it.
     Install,
 }
@@ -163,6 +193,16 @@ pub struct Pane {
     pub scroll: f32,
     /// Titles between the files (by date or type) and the item each is before.
     pub sections: Vec<(usize, String)>,
+    /// The tabs, if there are several, and which one is in front.
+    pub tabs: Vec<Tab>,
+    pub tab: usize,
+    /// What the search found in the folders inside.
+    pub deep: Vec<Entry>,
+    pub hunt: Option<Hunt>,
+    pub everywhere: bool,
+    pub weigh: Option<Weigh>,
+    /// Where to scroll once the folder is read.
+    then_scroll: Option<f32>,
     /// Item to leave on top when the grid changes shape.
     pub keep: Option<usize>,
     pub loading: bool,
@@ -287,6 +327,10 @@ pub struct App {
     pub toast: Option<(String, bool)>,
     pub effects: Vec<Effect>,
     typed: (String, Instant),
+    /// How to undo the last operations.
+    past: Vec<Undo>,
+    /// The folder a menu is about, when it is not the selection.
+    target: PathBuf,
     /// Day the sections by date were made on.
     pub day: u32,
     /// Where the files being dragged would land.
@@ -362,6 +406,8 @@ impl App {
             toast: None,
             effects: Vec::new(),
             typed: (String::new(), Instant::now()),
+            past: Vec::new(),
+            target: PathBuf::new(),
             day: 0,
             drop_hint: None,
             seq: 0,
@@ -437,6 +483,9 @@ impl App {
         p.sel = Selection::default();
         p.scroll = 0.0;
         p.query = Field::default();
+        p.deep.clear();
+        p.hunt = None;
+        p.then_scroll = None;
         p.error = None;
         p.loading = true;
         self.search_focus = false;
@@ -452,6 +501,7 @@ impl App {
             self.set.ultima = p.path.to_string_lossy().into_owned();
         }
         self.read(pane);
+        self.weigh_again(pane);
         self.redraw();
     }
 
@@ -512,9 +562,36 @@ impl App {
             .filter(|e| model::matches(&e.name, &q))
             .cloned()
             .collect();
-        model::sort(&mut p.shown, by, rev);
+        p.shown.extend(p.deep.iter().cloned());
+        if let Some(w) = &p.weigh {
+            for e in p.shown.iter_mut().filter(|e| e.is_dir()) {
+                e.size = w.of(&e.path).unwrap_or(0);
+            }
+            p.shown.sort_by_key(|e| std::cmp::Reverse(e.size));
+        } else {
+            model::sort(&mut p.shown, by, rev);
+        }
+        let near = |e: &Entry| {
+            e.path
+                .parent()
+                .is_some_and(|d| model::same_path(d, &p.path))
+        };
+        // First what is right here, unless dates or types already divide it.
+        let split = !p.deep.is_empty() && matches!(by, Sort::Name | Sort::Size);
+        if split {
+            p.shown.sort_by_key(|e| !near(e));
+        }
         let files = p.shown.iter();
         p.sections = match by {
+            _ if p.weigh.is_some() => Vec::new(),
+            _ if split => model::sections(files.map(|e| {
+                match near(e) {
+                    true => "En esta carpeta",
+                    false if p.everywhere => "En el resto del PC",
+                    false => "En las carpetas de dentro",
+                }
+                .to_string()
+            })),
             Sort::Date => model::sections(
                 files.map(|e| model::period(shell::local_time(e.modified).as_ref(), &now)),
             ),
@@ -601,6 +678,9 @@ impl App {
                 }
                 self.arrange(pane);
                 let p = &mut self.panes[pane];
+                if let Some(y) = p.then_scroll.take() {
+                    p.scroll = y;
+                }
                 if let Some((path, rename)) = p.select.take()
                     && let Some(i) = p
                         .shown
@@ -660,7 +740,36 @@ impl App {
                 let ok = t.is_some_and(|t| shell::copy_text(self.hwnd, &t));
                 self.copied(ok, "Texto copiado");
             }
-            Done::Drives(v) => self.drives = v,
+            Done::Drives(v) => {
+                let old = std::mem::replace(&mut self.drives, v);
+                for d in old {
+                    if !self.drives.iter().any(|n| n.path == d.path) && !d.path.exists() {
+                        self.leave_drive(&d.path);
+                    }
+                }
+            }
+            Done::Ejected(p, gone) => {
+                worker::drives_async(&self.mail);
+                let name = p.to_string_lossy().trim_end_matches('\\').to_string();
+                if gone {
+                    self.say(format!("Ya puedes quitar {name}"), false);
+                } else {
+                    let text = format!("Windows no soltó {name}: cierra lo que la esté usando");
+                    self.say(text, true);
+                }
+            }
+            Done::Found {
+                pane,
+                seq,
+                found,
+                end,
+            } => self.found(pane, seq, found, end),
+            Done::Sizes {
+                pane,
+                seq,
+                sizes,
+                end,
+            } => self.weighed(pane, seq, sizes, end),
             Done::Op(o) => self.op_done(o),
             Done::Zip(z) => self.zip_done(z),
         }
@@ -690,6 +799,19 @@ impl App {
         self.read(0);
         if self.set.dos_carpetas {
             self.read(1);
+        }
+        // What was found or added up may not be there any more.
+        for i in 0..2 {
+            let active = self.active;
+            if self.panes[i].hunt.is_some() {
+                let y = self.panes[i].scroll;
+                self.active = i;
+                self.search_changed();
+                self.panes[i].scroll = y;
+            } else if self.panes[i].weigh.is_some() {
+                self.weigh(i, self.panes[i].path.clone());
+            }
+            self.active = active;
         }
     }
 
@@ -745,6 +867,17 @@ impl App {
             }
         }
         self.reread();
+        let undoing = matches!(o.op, Op::Undo(_));
+        let left = o.undo.as_ref().map_or(0, Undo::len);
+        if let Some(u) = o.undo
+            && (!undoing || o.cancelled || o.error.is_some())
+        {
+            self.past.push(u);
+            // Enough to go back a whole afternoon.
+            if self.past.len() > 50 {
+                self.past.remove(0);
+            }
+        }
         if let Some(e) = o.error {
             crate::log!("Una operación con archivos falló: {e}");
             self.say(format!("No se pudo completar: {e}"), true);
@@ -757,18 +890,37 @@ impl App {
             );
             return;
         }
+        let hint = if left > 0 {
+            " · Ctrl+Z lo deshace"
+        } else {
+            ""
+        };
         match &o.op {
+            Op::Undo(u) => {
+                let n = model::count_text(u.len(), "elemento", "elementos");
+                let what = match u {
+                    Undo::Names(_) => "con su nombre de antes",
+                    Undo::Places(_) => "de vuelta en su sitio",
+                    Undo::Bin(_) => "fuera de la papelera",
+                    Undo::Copies(_) => "a la papelera (eran copias)",
+                };
+                self.say(format!("Deshecho: {n} {what}"), false);
+            }
+            Op::RenameMany(_) => {
+                let n = model::count_text(left, "nombre cambiado", "nombres cambiados");
+                self.say(format!("{n}{hint}"), false);
+            }
             Op::Trash(v) => {
                 let n = model::count_text(v.len(), "elemento", "elementos");
-                self.say(format!("{n} a la papelera"), false);
+                self.say(format!("{n} a la papelera{hint}"), false);
             }
             Op::Copy(v, _) => {
                 let n = model::count_text(v.len(), "elemento copiado", "elementos copiados");
-                self.say(n, false);
+                self.say(format!("{n}{hint}"), false);
             }
             Op::Move(v, _) => {
                 let n = model::count_text(v.len(), "elemento movido", "elementos movidos");
-                self.say(n, false);
+                self.say(format!("{n}{hint}"), false);
             }
             Op::Rename(..) => {}
         }
@@ -807,8 +959,42 @@ impl App {
                 |n| n.to_string_lossy().into_owned(),
             ),
         };
+        let mut names: Vec<_> = v.iter().map(|e| e.name.to_lowercase()).collect();
+        names.sort();
+        // Results of a search, from several folders.
+        if names.windows(2).any(|n| n[0] == n[1]) {
+            let text = "Hay dos con el mismo nombre: comprímelos por separado";
+            return self.say(text, true);
+        }
         let items = v.into_iter().map(|e| e.path).collect();
         self.zip(Job::Pack { items, dir, name });
+    }
+
+    /// Undoes the last operation with files.
+    pub fn undo(&mut self) {
+        if self.running > 0 {
+            self.say("Espera a que termine lo que está en marcha", false);
+            return;
+        }
+        let Some(u) = self.past.pop() else {
+            self.say("No hay nada que deshacer", false);
+            return;
+        };
+        let u = u.still_there();
+        if u.len() == 0 {
+            self.say(
+                "Ya no se puede deshacer: esos archivos cambiaron de sitio",
+                true,
+            );
+            return;
+        }
+        self.start(Op::Undo(u));
+    }
+
+    fn eject(&mut self, drive: PathBuf) {
+        self.leave_drive(&drive);
+        self.say("Expulsando… espera al aviso para quitarla", false);
+        worker::eject_async(&self.mail, drive);
     }
 
     /// Copies or moves, leaving out what makes no sense.
@@ -879,7 +1065,9 @@ impl App {
 
     fn start_rename(&mut self) {
         let v = self.selected();
-        if let [e] = &v[..] {
+        if v.len() > 1 {
+            self.rename_many();
+        } else if let [e] = &v[..] {
             self.rename = Some(Rename {
                 pane: self.active,
                 path: e.path.clone(),
@@ -1158,6 +1346,13 @@ impl App {
             if dir && self.set.dos_carpetas {
                 v.push(item("Abrir en la otra carpeta", "", Cmd::OpenOther));
             }
+            if dir {
+                self.target = sel[0].path.clone();
+                v.push(item("Abrir en otra pestaña", "", Cmd::OpenTab));
+            }
+            if one && self.place_of(self.active, &sel[0]).is_some() {
+                v.push(item("Ir a su carpeta", "", Cmd::Reveal));
+            }
             if one && !dir {
                 v.push(item("Abrir con…", "", Cmd::OpenWith));
             }
@@ -1175,10 +1370,14 @@ impl App {
             v.push(item("Cortar", "Ctrl+X", Cmd::Cut));
             v.push(item("Copiar", "Ctrl+C", Cmd::Copy));
             v.push(item("Copiar la ruta", "", Cmd::CopyPath));
-            if one {
-                v.push(group(item("Cambiar nombre", "F2", Cmd::Rename)));
-            }
+            let label = if one {
+                "Cambiar nombre"
+            } else {
+                "Cambiar los nombres…"
+            };
+            v.push(group(item(label, "F2", Cmd::Rename)));
             if dir {
+                v.push(item("Qué ocupa más espacio", "", Cmd::Weigh));
                 v.push(item("Color y símbolo…", "", Cmd::FolderLook));
                 let pinned = self.pinned(&sel[0].path);
                 v.push(item(
@@ -1202,6 +1401,11 @@ impl App {
             let mut paste = item("Pegar", "Ctrl+V", Cmd::Paste);
             paste.enabled = shell::has_files();
             v.push(paste);
+            let mut undo = item("Deshacer", "Ctrl+Z", Cmd::Undo);
+            undo.enabled = !self.past.is_empty();
+            v.push(undo);
+            self.target = self.panes[self.active].path.clone();
+            v.push(group(item("Qué ocupa más espacio", "", Cmd::Weigh)));
             let mut orders = self.sort_items();
             orders[0].group = true;
             v.append(&mut orders);
@@ -1210,6 +1414,31 @@ impl App {
             v.push(h);
             v.push(item("Actualizar", "F5", Cmd::Refresh));
         }
+        self.panel = Panel::Menu { items: v, x, y };
+        self.redraw();
+    }
+
+    /// The menu of a place of the sidebar.
+    fn place_menu(&mut self, p: PathBuf, x: f32, y: f32) {
+        let item = |label, cmd, group| MenuItem {
+            label,
+            key: "",
+            cmd,
+            enabled: true,
+            checked: false,
+            group,
+        };
+        let mut v = vec![
+            item("Abrir en otra pestaña", Cmd::OpenTab, false),
+            item("Qué ocupa más espacio", Cmd::Weigh, false),
+        ];
+        if self.pinned(&p) {
+            v.push(item("Quitar del lateral", Cmd::Unpin, true));
+        }
+        if self.drives.iter().any(|d| d.eject && d.path == p) {
+            v.push(item("Expulsar", Cmd::Eject, true));
+        }
+        self.target = p;
         self.panel = Panel::Menu { items: v, x, y };
         self.redraw();
     }
@@ -1255,6 +1484,21 @@ impl App {
                     self.go(1 - self.active, e.path, true);
                 }
             }
+            Cmd::OpenTab => self.new_tab(self.active, self.target.clone(), true),
+            Cmd::Reveal => {
+                if let Some(e) = first {
+                    self.reveal_file(e.path);
+                }
+            }
+            Cmd::Weigh => self.weigh(self.active, self.target.clone()),
+            Cmd::Eject => self.eject(self.target.clone()),
+            Cmd::Unpin => {
+                let p = self.target.clone();
+                self.set.fijadas.retain(|x| !model::same_path(x, &p));
+                self.save();
+                self.say("Quitada del lateral (la carpeta sigue en su sitio)", false);
+            }
+            Cmd::Undo => self.undo(),
             Cmd::OpenWith => self.effects.extend(first.map(|e| Effect::OpenWith(e.path))),
             Cmd::Properties => self
                 .effects
@@ -1329,6 +1573,7 @@ impl App {
         self.set.al_reves = rev;
         self.save();
         for i in 0..2 {
+            self.panes[i].weigh = None;
             self.arrange(i);
             self.panes[i].scroll = 0.0;
         }
@@ -1443,6 +1688,17 @@ impl App {
                     self.press = Press::Field;
                 }
             }
+            Act::ManyField(i) => {
+                let at = match &self.panel {
+                    Panel::Many(m) => self.char_at(&m.fields[i], &m.boxes[i], x),
+                    _ => None,
+                };
+                if let (Some(at), Some(m)) = (at, self.many()) {
+                    m.focus = i;
+                    m.fields[i].place(at, shift);
+                    self.press = Press::Field;
+                }
+            }
             Act::QuickText => {
                 if let (Some(t), Some(q)) = (self.text_at(x, y), self.quick.as_mut()) {
                     q.sel = (if shift { q.sel.0 } else { t }, t);
@@ -1454,21 +1710,21 @@ impl App {
     }
 
     fn rename_at(&self, x: f32) -> Option<usize> {
-        let r = self.rename.as_ref()?;
-        let t: Vec<u16> = r.field.text().encode_utf16().collect();
+        self.char_at(&self.rename.as_ref()?.field, &self.rename_box, x)
+    }
+
+    /// The character of a field, drawn in a box, under the mouse.
+    fn char_at(&self, f: &Field, b: &Rect, x: f32) -> Option<usize> {
+        let t: Vec<u16> = f.text().encode_utf16().collect();
         let l = self.kit.layout(&t, crate::paint::FONT, 13.0, 1.0e5).ok()?;
         let (mut trailing, mut in_it) = (false.into(), false.into());
         let mut m = Default::default();
-        let dx = x - self.rename_box.left - 8.0 + self.rename_shift(&r.field);
+        // Long texts are moved so that the caret shows.
+        let shift = (self.caret_x(f) - (b.right - b.left - 16.0)).max(0.0);
+        let dx = x - b.left - 8.0 + shift;
         unsafe { l.HitTestPoint(dx, 5.0, &mut trailing, &mut in_it, &mut m) }.ok()?;
         let end = if trailing.as_bool() { m.length } else { 0 };
-        Some(r.field.index_at(m.textPosition + end))
-    }
-
-    /// How far a field is scrolled so that its caret shows.
-    pub fn rename_shift(&self, f: &Field) -> f32 {
-        let w = self.rename_box.right - self.rename_box.left - 16.0;
-        (self.caret_x(f) - w).max(0.0)
+        Some(f.index_at(m.textPosition + end))
     }
 
     pub fn caret_x(&self, f: &Field) -> f32 {
@@ -1530,6 +1786,16 @@ impl App {
                     } else if y < top {
                         self.quick_scroll(-24.0);
                     }
+                    self.redraw();
+                }
+            }
+            Press::Field if matches!(self.panel, Panel::Many(_)) => {
+                let at = match &self.panel {
+                    Panel::Many(m) => self.char_at(&m.fields[m.focus], &m.boxes[m.focus], x),
+                    _ => None,
+                };
+                if let (Some(at), Some(m)) = (at, self.many()) {
+                    m.fields[m.focus].place(at, true);
                     self.redraw();
                 }
             }
@@ -1629,11 +1895,7 @@ impl App {
                 self.panes[p].sel.clear();
                 self.open_menu(x, y, false);
             }
-            Some(Act::Place(p)) if self.pinned(&p) => {
-                self.set.fijadas.retain(|x| !model::same_path(x, &p));
-                self.save();
-                self.say("Quitada del lateral (la carpeta sigue en su sitio)", false);
-            }
+            Some(Act::Place(p) | Act::Eject(p)) => self.place_menu(p, x, y),
             _ => self.redraw(),
         }
     }
@@ -1715,6 +1977,11 @@ impl App {
         if self.quick.is_some() {
             return self.quick_scroll(dy);
         }
+        if let Some(m) = self.many() {
+            // The drawing code keeps it inside.
+            m.scroll = (m.scroll + dy).max(0.0);
+            return self.redraw();
+        }
         if !matches!(self.panel, Panel::None) {
             return;
         }
@@ -1735,7 +2002,7 @@ impl App {
             Act::Search => self.search_focus = true,
             Act::ClearSearch => {
                 self.pane().query = Field::default();
-                self.arrange(self.active);
+                self.search_changed();
             }
             Act::View("dos") => {
                 self.set_dual(!self.set.dos_carpetas);
@@ -1759,6 +2026,18 @@ impl App {
                 self.save();
                 self.say("Cuando quieras, está en Ajustes", false);
             }
+            Act::Tab(p, i) => self.show_tab(p, i),
+            Act::TabClose(p, i) => self.close_tab(p, i),
+            Act::TabNew(p) => {
+                self.active = p;
+                self.new_tab(p, self.panes[p].path.clone(), true);
+            }
+            Act::Eject(p) => self.eject(p),
+            Act::Everywhere(p, on) => self.search_everywhere(p, on),
+            Act::Weigh(p) => self.weigh(p, self.panes[p].path.clone()),
+            Act::WeighEnd(p) => self.end_weigh(p),
+            Act::ManyMode(m) => self.many_mode(m),
+            Act::ManyApply => self.many_apply(),
             Act::Minimize => self.effects.push(Effect::Minimize),
             Act::Maximize => self.effects.push(Effect::Maximize),
             Act::Close => self.effects.push(Effect::Close),
@@ -1839,6 +2118,7 @@ impl App {
             | Act::Blank(_)
             | Act::Scroll(_)
             | Act::RenameField
+            | Act::ManyField(_)
             | Act::IconSize
             | Act::Seek
             | Act::Volume
@@ -1867,6 +2147,7 @@ impl App {
             }
             Act::Blank(p) => self.panes[*p].path.clone(),
             Act::Place(p) | Act::Crumb(p) => p.clone(),
+            Act::Tab(p, i) => self.panes[*p].tab_paths().get(*i)?.clone(),
             Act::Shelf | Act::ShelfRemove(_) | Act::ShelfMove | Act::ShelfCopy => {
                 return Some((Act::Shelf, None));
             }
@@ -1924,7 +2205,14 @@ impl App {
 
     pub fn press_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool) -> bool {
         self.redraw();
-        if self.rename.is_some() || self.search_focus {
+        let many = matches!(self.panel, Panel::Many(_));
+        if ctrl && !alt && self.quick.is_none() && !many && self.tab_key(vk, shift) {
+            // A menu left open would be about the folder of before.
+            self.panel = Panel::None;
+            self.search_focus = false;
+            return true;
+        }
+        if self.rename.is_some() || self.search_focus || many {
             return self.field_key(vk, ctrl, shift);
         }
         if self.quick.is_some() {
@@ -1975,6 +2263,8 @@ impl App {
             VK_ESCAPE => {
                 if !self.pane().query.is_empty() {
                     self.act(Act::ClearSearch, 0.0, 0.0);
+                } else if self.pane().weigh.is_some() {
+                    self.end_weigh(self.active);
                 } else {
                     self.pane().sel.clear();
                 }
@@ -1990,7 +2280,20 @@ impl App {
             VK_SUBTRACT | VK_OEM_MINUS if ctrl => self.zoom(-1.0),
             VK_D if ctrl => self.command(Cmd::Shelf, 0.0, 0.0),
             VK_F if ctrl => self.search_focus = true,
+            VK_Z if ctrl => self.undo(),
             VK_N if ctrl && shift => self.new_folder(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Ctrl and a key: the tabs.
+    fn tab_key(&mut self, vk: VIRTUAL_KEY, shift: bool) -> bool {
+        let i = self.active;
+        match vk {
+            VK_TAB => self.turn_tab(shift),
+            VK_T => self.new_tab(i, self.panes[i].path.clone(), true),
+            VK_W => self.close_tab(i, self.panes[i].tab),
             _ => return false,
         }
         true
@@ -2049,10 +2352,28 @@ impl App {
 
     fn field_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let renaming = self.rename.is_some();
+        let many = matches!(self.panel, Panel::Many(_));
         let hwnd = self.hwnd;
-        let f = match &mut self.rename {
-            Some(r) => &mut r.field,
-            None => &mut self.panes[self.active].query,
+        if many {
+            match vk {
+                VK_RETURN => self.many_apply(),
+                VK_ESCAPE => self.panel = Panel::None,
+                VK_TAB | VK_UP | VK_DOWN => {
+                    if let Some(m) = self.many() {
+                        m.focus = 1 - m.focus;
+                        m.fields[m.focus].select_all();
+                    }
+                }
+                _ => {}
+            }
+            if matches!(vk, VK_RETURN | VK_ESCAPE | VK_TAB | VK_UP | VK_DOWN) {
+                return true;
+            }
+        }
+        let f = match (&mut self.panel, &mut self.rename) {
+            (Panel::Many(m), _) => &mut m.fields[m.focus],
+            (_, Some(r)) => &mut r.field,
+            _ => &mut self.panes[self.active].query,
         };
         let mut changed = false;
         match vk {
@@ -2102,9 +2423,10 @@ impl App {
             }
             _ => return false,
         }
-        if changed && !renaming {
-            self.arrange(self.active);
-            self.pane().scroll = 0.0;
+        if changed && many {
+            self.many_changed();
+        } else if changed && !renaming {
+            self.search_changed();
         }
         true
     }
@@ -2115,12 +2437,14 @@ impl App {
             return;
         }
         self.redraw();
-        if let Some(r) = &mut self.rename {
+        if let Some(m) = self.many() {
+            m.fields[m.focus].insert(&c.to_string());
+            self.many_changed();
+        } else if let Some(r) = &mut self.rename {
             r.field.insert(&c.to_string());
         } else if self.search_focus {
             self.pane().query.insert(&c.to_string());
-            self.arrange(self.active);
-            self.pane().scroll = 0.0;
+            self.search_changed();
         } else if c != ' ' && self.quick.is_none() && matches!(self.panel, Panel::None) {
             if self.typed.1.elapsed() > Duration::from_millis(900) {
                 self.typed.0.clear();
@@ -2137,6 +2461,23 @@ impl App {
                 p.sel.only(i);
                 self.reveal();
             }
+        }
+    }
+
+    /// The wheel's button: a folder in another tab, or closes a tab.
+    pub fn middle_click(&mut self, x: f32, y: f32) {
+        if self.quick.is_some() || !matches!(self.panel, Panel::None) {
+            return;
+        }
+        match self.hit(x, y) {
+            Some(Act::Item(p, i)) => {
+                if let Some(e) = self.panes[p].shown.get(i).filter(|e| e.is_dir()) {
+                    self.new_tab(p, e.path.clone(), false);
+                }
+            }
+            Some(Act::Place(p) | Act::Crumb(p)) => self.new_tab(self.active, p, false),
+            Some(Act::Tab(p, i) | Act::TabClose(p, i)) => self.close_tab(p, i),
+            _ => {}
         }
     }
 
@@ -2159,7 +2500,11 @@ impl App {
 
     /// Whether everything asked for has arrived (used for screenshots).
     pub fn settled(&self) -> bool {
-        !self.panes.iter().any(|p| p.loading)
+        let far = |p: &Pane| {
+            p.hunt.as_ref().is_some_and(|h| h.leash.is_some())
+                || p.weigh.as_ref().is_some_and(|w| w.leash.is_some())
+        };
+        !self.panes.iter().any(|p| p.loading || far(p))
             && !self.thumbs.values().any(|t| matches!(t.0, Cached::Waiting))
             && !self.peeks.values().any(|t| matches!(t.0, Cached::Waiting))
             && !matches!(self.quick.as_ref().map(|q| &q.shown), Some(Shown::Loading))

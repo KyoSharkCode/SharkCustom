@@ -26,6 +26,9 @@ pub struct Settings {
     pub volumen: u32,
     pub ver_ocultos: bool,
     pub ultima: String,
+    /// Open tabs (when there are several) and which one is in front.
+    pub pestanas: Vec<PathBuf>,
+    pub pestana: usize,
     /// x, y, width, height in pixels.
     pub ventana: Option<[i32; 4]>,
     pub maximizada: bool,
@@ -58,6 +61,8 @@ impl Default for Settings {
             volumen: 70,
             ver_ocultos: false,
             ultima: String::new(),
+            pestanas: Vec::new(),
+            pestana: 0,
             ventana: None,
             maximizada: false,
             sin_instalar: false,
