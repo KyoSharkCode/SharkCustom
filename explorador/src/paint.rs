@@ -304,6 +304,11 @@ impl App {
         let (w, h) = self.size;
         k.fill(rect(0.0, 0.0, w, h), 0.0, th::surface(1.0));
         let now = shell::now();
+        if self.day != now.day {
+            // "Hoy" is "Ayer" since midnight.
+            self.arrange(0);
+            self.arrange(1);
+        }
         self.header(w);
         self.sidebar(h);
 
@@ -712,10 +717,35 @@ impl App {
             parts.push(model::count_text(shown.len() - dirs, "archivo", "archivos"));
         }
         let count = parts.join(", ");
-        let cw = k.width(&count, 13.0, Weight::Normal);
-        let tw = k
-            .width(&name, 24.0, Weight::Bold)
-            .min((r.right - r.left - 60.0 - cw).max(60.0));
+        let mut cw = k.width(&count, 13.0, Weight::Normal);
+        let full = k.width(&name, 24.0, Weight::Bold);
+        // One button per order if they fit; if not, one that opens them.
+        let (by, rev) = self.sort();
+        let label = |s: Sort| match s == by {
+            true => format!("{} {}", s.label(), s.arrow(rev)),
+            false => s.label().to_string(),
+        };
+        let mut orders: Vec<(String, Act, bool)> = Sort::ALL
+            .iter()
+            .map(|s| (label(s.0), Act::SortBy(s.0), s.0 == by))
+            .collect();
+        let wide_of = |t: &str| k.width(t, 13.0, Weight::Medium) + 24.0;
+        let sum = |v: &[(String, Act, bool)]| v.iter().map(|o| wide_of(&o.0) + 6.0).sum::<f32>();
+        let room = r.right - r.left - 24.0 - 14.0 - 16.0;
+        if sum(&orders) + full + cw + 16.0 > room {
+            orders = vec![(format!("Orden: {}", label(by)), Act::SortMenu, false)];
+        }
+        let bw = sum(&orders);
+        if bw + cw + full.min(140.0) + 16.0 > room {
+            cw = 0.0;
+        }
+        let tw = full.min((room - bw - cw - 16.0).max(60.0));
+        let mut x = r.right - 10.0 - bw;
+        for (text, act, on) in orders {
+            let w = wide_of(&text);
+            self.pill(xywh(x, r.top + 19.0, w, 30.0), &text, None, on, act);
+            x += w + 6.0;
+        }
         k.text(
             &name,
             24.0,
@@ -724,8 +754,9 @@ impl App {
             xywh(r.left + 24.0, r.top + 16.0, tw + 2.0, 34.0),
             th::text(1.0),
         );
+        let count = if cw > 0.0 { &count[..] } else { "" };
         k.text(
-            &count,
+            count,
             13.0,
             Weight::Normal,
             Align::Left,
@@ -758,11 +789,12 @@ impl App {
                 Grid::new(vw, (132.0 * z + 20.0).max(108.0), 104.0 * z + 60.0)
             }
         };
+        let grid = grid.split(self.panes[i].sections.iter().map(|s| s.0));
         let n = shown.len();
         let vh = view.bottom - view.top;
         let p = &mut self.panes[i];
         p.view = view;
-        p.grid = Some(grid);
+        p.grid = Some(grid.clone());
         p.content_h = grid.height(n) + 8.0;
         if let Some(j) = p.keep.take() {
             p.scroll = grid.pos(j).1;
@@ -790,6 +822,22 @@ impl App {
 
         let mut boxes = Vec::new();
         k.clip(view, || {
+            for (s, (_, title)) in self.panes[i].sections.iter().enumerate() {
+                let (from, y) = grid.heads[s];
+                let y = view.top + y - scroll;
+                if y + model::HEAD < view.top || y > view.bottom {
+                    continue;
+                }
+                let to = grid.heads.get(s + 1).map_or(n, |h| h.0);
+                let t = xywh(view.left + 10.0, y + 4.0, vw - 20.0, 26.0);
+                k.text(title, 14.0, Weight::Bold, Align::Left, t, th::text(1.0));
+                let x = t.left + k.width(title, 14.0, Weight::Bold) + 8.0;
+                let many = (to - from).to_string();
+                let c = rect(x, t.top, t.right, t.bottom);
+                k.text(&many, 12.0, Weight::Normal, Align::Left, c, th::soft(1.0));
+                let x = x + k.width(&many, 12.0, Weight::Normal) + 12.0;
+                k.fill(rect(x, y + 17.0, t.right, y + 18.0), 0.0, th::ink(0.12));
+            }
             for j in grid.visible(n, scroll, scroll + vh) {
                 let (x, y) = grid.pos(j);
                 let c = xywh(
@@ -803,7 +851,7 @@ impl App {
                 if list {
                     self.row(&shown[j], c, on, hot, wide, now);
                 } else {
-                    self.cell(i, &shown[j], c, on, hot);
+                    self.cell(i, &shown[j], c, on, hot, now);
                 }
                 boxes.push((
                     rect(
@@ -882,10 +930,9 @@ impl App {
         for &(name, s, x, cw, align) in cols {
             let c = xywh(r.left + x * w, r.top, cw * w, r.bottom - r.top);
             let a = Act::SortBy(s);
-            let label = match (by == s, rev) {
-                (true, false) => format!("{name} ↑"),
-                (true, true) => format!("{name} ↓"),
-                _ => name.to_string(),
+            let label = match by == s {
+                true => format!("{name} {}", s.arrow(rev)),
+                false => name.to_string(),
             };
             let hot = self.hot(&a) || by == s;
             k.text(
@@ -936,7 +983,7 @@ impl App {
         }
     }
 
-    fn cell(&mut self, pane: usize, e: &Entry, r: Rect, on: bool, hot: bool) {
+    fn cell(&mut self, pane: usize, e: &Entry, r: Rect, on: bool, hot: bool, now: &Local) {
         let k = self.kit.clone();
         let b = inset(r, 3.0);
         if on {
@@ -958,6 +1005,11 @@ impl App {
             let art = xywh(x + 8.0 * z, y + 13.0 * z, 116.0 * z, 86.0 * z);
             self.file_art(e, art, 10.0 * z.min(1.0), z);
             format!("{} · {}", e.kind.label(), model::size_text(e.size))
+        };
+        let small = if self.sort().0 == Sort::Date {
+            shell::date_text(e.modified, now)
+        } else {
+            small
         };
         let renaming = self
             .rename
@@ -1695,15 +1747,22 @@ impl App {
                 self.icon_button(b, icons::CLOSE, 14.0, true, Act::QuickClose);
                 x -= 8.0 + 84.0;
                 self.button(xywh(x, y, 84.0, 40.0), "Abrir", false, Act::QuickOpen);
-                let copy = match &q.shown {
+                let zip = model::is_zip(&q.entry.name);
+                let main = match &q.shown {
+                    Shown::Text if zip => Some("Extraer"),
                     Shown::Image(..) => Some("Copiar imagen"),
                     Shown::Text if q.sel.0 != q.sel.1 => Some("Copiar selección"),
                     Shown::Text => Some("Copiar todo"),
                     _ => None,
                 };
-                if let Some(c) = copy {
+                if let Some(c) = main {
                     x -= 8.0 + 152.0;
-                    self.button(xywh(x, y, 152.0, 40.0), c, true, Act::QuickCopy);
+                    let act = if zip {
+                        Act::QuickExtract
+                    } else {
+                        Act::QuickCopy
+                    };
+                    self.button(xywh(x, y, 152.0, 40.0), c, true, act);
                 }
                 let line = rect(r.left + PAD + 2.0, y, x - 14.0, y + 22.0);
                 k.text(
@@ -1736,7 +1795,7 @@ impl App {
         }
         let prose = matches!(
             model::extension(&q.entry.name).as_str(),
-            "txt" | "md" | "srt" | "vtt" | "rtf"
+            "txt" | "md" | "srt" | "vtt" | "rtf" | "zip"
         );
         let (font, size) = if prose { (FONT, 15.0) } else { (MONO, 14.0) };
         q.layout = self.kit.layout(&q.text, font, size, w).ok().map(|l| (w, l));

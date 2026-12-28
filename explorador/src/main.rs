@@ -12,6 +12,7 @@ mod settings;
 #[allow(dead_code)] // shared with SharkCustom, which uses all of it
 #[path = "../../src/theme.rs"]
 mod theme;
+mod zips;
 
 #[cfg(windows)]
 mod app;

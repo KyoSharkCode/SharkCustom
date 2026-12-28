@@ -10,6 +10,7 @@ use crate::ops::{self, Op};
 use crate::settings::{self, Settings};
 use crate::shell;
 use crate::worker::{self, Mail, Pixels};
+use crate::zips;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -281,6 +282,37 @@ impl Stage {
         Ok(())
     }
 
+    /// Opens the menu of a file.
+    fn menu(&mut self, name: &str) -> Outcome {
+        self.pick(name)?;
+        self.settle()?;
+        let i = self.app.panes[self.app.active].shown.iter();
+        let i = i.take_while(|e| e.name != name).count();
+        let r = self
+            .app
+            .hits
+            .iter()
+            .find(|h| h.1 == Act::Item(self.app.active, i))
+            .ok_or_else(|| format!("No está dibujado «{name}»"))?
+            .0;
+        self.app.right_click(r.left + 60.0, r.top + 40.0);
+        self.settle()?;
+        Ok(())
+    }
+
+    /// Picks an option of the menu of a file and waits until it is done.
+    fn choose(&mut self, name: &str, label: &str) -> Outcome {
+        self.menu(name)?;
+        let i = match &self.app.panel {
+            Panel::Menu { items, .. } => items.iter().position(|m| m.label == label),
+            _ => None,
+        };
+        let i = i.ok_or_else(|| format!("El menú no trae «{label}»"))?;
+        self.click(&Act::Menu(i))?;
+        self.settle()?;
+        Ok(())
+    }
+
     /// Clicks in the middle of what does `a`.
     fn click(&mut self, a: &Act) -> Outcome {
         let r = self
@@ -296,6 +328,17 @@ impl Stage {
         self.app.mouse_up();
         Ok(())
     }
+}
+
+/// Makes a file or folder older.
+fn age(p: &Path, by: Duration) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Folders only open with FILE_FLAG_BACKUP_SEMANTICS.
+    std::fs::File::options()
+        .write(true)
+        .custom_flags(0x0200_0000)
+        .open(p)?
+        .set_modified(std::time::SystemTime::now() - by)
 }
 
 fn shots(root: &Path, out: &Path) -> Outcome {
@@ -340,6 +383,18 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.right_click(r.left + 70.0, r.top + 60.0);
     s.shot(out, "06-menu")?;
     s.key(VK_ESCAPE);
+    let items = [videos.join("Miniaturas"), videos.join("guion.txt")];
+    let (_, f) = zips::new_zip(&videos, "Para el editor")?;
+    zips::pack(&items, &f, &mut |_, _| true).map_err(|e| e.text())?;
+    drop(f);
+    s.app.go(0, videos.clone(), false);
+    s.settle()?;
+    s.menu("Para el editor.zip")?;
+    s.shot(out, "06b-menu-zip")?;
+    s.key(VK_ESCAPE);
+    s.key(VK_SPACE);
+    s.shot(out, "06c-vista-rapida-zip")?;
+    s.key(VK_ESCAPE);
     s.app.panel = Panel::Look;
     s.shot(out, "07-aspecto")?;
     s.app.panel = Panel::FolderLook(videos.join("El caso del flan"));
@@ -365,7 +420,37 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.go(1, root.join("Descargas"), false);
     s.pick("guion.txt")?;
     s.shot(out, "11-dos-carpetas")?;
+    s.app.size = (970.0, 690.0);
+    s.settle()?;
+    s.click(&Act::SortMenu)?;
+    s.shot(out, "11b-menu-orden")?;
+    s.key(VK_ESCAPE);
+    s.app.size = (1360.0, 850.0);
     s.app.set.dos_carpetas = false;
+    let day = 86_400;
+    for (n, days) in [
+        ("poster_final.png", 1),
+        ("Miniaturas", 1),
+        ("miniatura_2.png", 9),
+        ("miniatura_10.png", 9),
+        ("voz_final.wav", 45),
+        ("El caso del flan", 45),
+        ("proyecto.zip", 400),
+    ] {
+        age(&videos.join(n), Duration::from_secs(days * day))?;
+    }
+    s.app.go(0, videos.clone(), false);
+    s.settle()?;
+    s.click(&Act::SortBy(Sort::Date))?;
+    s.shot(out, "11c-por-fecha")?;
+    s.app.toast = None;
+    s.app.set.vista = "lista".into();
+    s.shot(out, "11d-por-fecha-lista")?;
+    s.app.set.vista = "cuadricula".into();
+    s.click(&Act::SortBy(Sort::Kind))?;
+    s.shot(out, "11e-por-tipo")?;
+    s.click(&Act::SortBy(Sort::Name))?;
+    s.app.toast = None;
     s.app.set.tema = "claro".into();
     s.app.apply_theme();
     s.shot(out, "12-claro")?;
@@ -381,6 +466,109 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.size = (1360.0, 850.0);
     s.app.scale = 1.5;
     s.shot(out, "16-escala-150")?;
+    Ok(())
+}
+
+/// Making and extracting zips, from the menu and the quick view.
+fn test_zips(s: &mut Stage, root: &Path) -> Outcome {
+    let dir = root.join("Zips");
+    let cap = dir.join("Capítulo 1");
+    std::fs::create_dir_all(cap.join("vacía"))?;
+    std::fs::write(cap.join("guion.txt"), SCRIPT)?;
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(cap.join("guion.txt"))?
+        .set_modified(old)?;
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+    let text = |s: &Stage| s.app.toast.clone().unwrap_or_default();
+
+    s.choose("Capítulo 1", "Comprimir en zip")?;
+    let zip = dir.join("Capítulo 1.zip");
+    ensure(zip.exists(), &format!("Comprimir falló: {:?}", text(s)))?;
+    // As if it had been downloaded.
+    let mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    std::fs::write(dir.join("Capítulo 1.zip:Zone.Identifier"), mark)?;
+    std::fs::rename(&cap, dir.join("original"))?;
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+    s.choose("Capítulo 1.zip", "Extraer aquí")?;
+    let out = cap.join("guion.txt");
+    ensure(
+        out.exists() && std::fs::read(&out)? == SCRIPT.as_bytes() && cap.join("vacía").is_dir(),
+        &format!("Extraer aquí falló: {:?}", text(s)),
+    )?;
+    ensure(
+        std::fs::metadata(&out)?.modified()? == old,
+        "Lo extraído no conserva su fecha",
+    )?;
+    let kept = std::fs::read_to_string(cap.join("guion.txt:Zone.Identifier"));
+    ensure(
+        kept.is_ok_and(|m| m == mark),
+        "Lo extraído pierde la marca de descargado",
+    )?;
+    std::fs::rename(&cap, dir.join("primera"))?;
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+    s.choose("Capítulo 1.zip", "Extraer en su carpeta")?;
+    ensure(
+        out.exists() && !cap.join("Capítulo 1").exists(),
+        "Una carpeta con el nombre del zip quedó repetida dentro",
+    )?;
+
+    // Loose files, one of them trying to leave the folder; from the quick view.
+    let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join("raro.zip"))?);
+    for n in ["suelto.txt", "../../fuera.txt", "C:/fuera.txt", "nul.txt"] {
+        z.start_file(n, zip::write::SimpleFileOptions::default())?;
+        std::io::Write::write_all(&mut z, b"hola")?;
+    }
+    z.finish()?;
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+    s.pick("raro.zip")?;
+    s.key(VK_SPACE);
+    s.settle()?;
+    let q = s
+        .app
+        .quick
+        .as_ref()
+        .map(|q| String::from_utf16_lossy(&q.text));
+    ensure(
+        q.is_some_and(|t| t.starts_with("4 archivos") && t.contains("suelto.txt")),
+        "La vista rápida no dice qué trae el zip",
+    )?;
+    s.click(&Act::QuickExtract)?;
+    s.settle()?;
+    let rare = dir.join("raro");
+    ensure(
+        rare.join("suelto.txt").exists()
+            && rare.join("_nul.txt").exists()
+            && rare.join("C_/fuera.txt").exists(),
+        &format!("Extraer desde la vista rápida falló: {:?}", text(s)),
+    )?;
+    ensure(
+        !root.join("fuera.txt").exists() && !dir.join("fuera.txt").exists(),
+        "Un archivo se salió de la carpeta",
+    )?;
+    ensure(
+        text(s).0.contains("sin 1 elemento"),
+        "No avisa de lo que dejó fuera",
+    )?;
+
+    // A damaged one says so and leaves nothing behind.
+    std::fs::write(dir.join("roto.zip"), vec![1u8; 40_000])?;
+    s.app.go(0, dir.clone(), false);
+    s.settle()?;
+    s.choose("roto.zip", "Extraer en su carpeta")?;
+    ensure(
+        text(s).1 && text(s).0.contains("dañado") && !dir.join("roto").exists(),
+        &format!("Un zip dañado no avisa: {:?}", text(s)),
+    )?;
+    let left = std::fs::read_dir(&dir)?
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(".sharkfiles"));
+    ensure(!left, "Quedó una carpeta temporal")?;
     Ok(())
 }
 
@@ -457,6 +645,39 @@ fn test(root: &Path) -> Outcome {
         at("miniatura_2.png") < at("miniatura_10.png") && at("miniatura_2.png").is_some(),
         "El orden natural falló",
     )?;
+
+    // By date: newest first, in sections, and the other way round with a second click.
+    age(
+        &videos.join("poster_final.png"),
+        Duration::from_secs(400 * 86_400),
+    )?;
+    age(&videos.join("Puñalada"), Duration::from_secs(800 * 86_400))?;
+    s.app.go(0, videos.clone(), false);
+    s.settle()?;
+    s.click(&Act::SortBy(Sort::Date))?;
+    s.settle()?;
+    let ends = |s: &Stage| {
+        let p = &s.app.panes[0];
+        let name = |e: Option<&crate::model::Entry>| e.map(|e| e.name.clone()).unwrap_or_default();
+        (name(p.shown.first()), name(p.shown.last()))
+    };
+    let p = &s.app.panes[0];
+    ensure(
+        ends(&s).1 == "Puñalada"
+            && p.sections.len() == 3
+            && p.sections[0].1 == "Hoy"
+            && s.app.set.orden == "fecha",
+        &format!("Ordenar por fecha falló: {:?}", p.sections),
+    )?;
+    s.click(&Act::SortBy(Sort::Date))?;
+    s.settle()?;
+    ensure(
+        ends(&s).0 == "Puñalada",
+        "Al revés no empieza por lo más antiguo",
+    )?;
+    s.click(&Act::SortBy(Sort::Name))?;
+    s.settle()?;
+    s.app.toast = None;
 
     // Space on a picture, and copying it.
     s.pick("miniatura_2.png")?;
@@ -629,6 +850,7 @@ fn test(root: &Path) -> Outcome {
         worker::list(&videos, false)?.len() > s.app.panes[0].shown.len(),
         "Buscar no filtró",
     )?;
+    test_zips(&mut s, root)?;
     Ok(())
 }
 

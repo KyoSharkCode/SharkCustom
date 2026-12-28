@@ -16,6 +16,9 @@ pub struct Settings {
     pub carpetas: String,
     /// "cuadricula" or "lista".
     pub vista: String,
+    /// "nombre", "fecha", "tamano" or "tipo", and whether it is backwards.
+    pub orden: String,
+    pub al_reves: bool,
     /// Size of the pictures in the grid, in percent (see `icon_size`).
     pub iconos: u32,
     pub dos_carpetas: bool,
@@ -48,6 +51,8 @@ impl Default for Settings {
             color: "sharkcustom".into(),
             carpetas: "asoman".into(),
             vista: "cuadricula".into(),
+            orden: "nombre".into(),
+            al_reves: false,
             iconos: 70,
             dos_carpetas: false,
             volumen: 70,

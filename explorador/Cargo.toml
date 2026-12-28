@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-numerics = "0.2"
@@ -20,7 +21,8 @@ windows-core = "0.61"
 version = "0.61"
 features = [
   "Win32_Foundation",
-  "Win32_Graphics_Direct2D",
+  "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
   "Win32_Graphics_Direct2D_Common",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",

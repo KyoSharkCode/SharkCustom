@@ -36,8 +36,7 @@ pub fn run_async(mail: &Mail, op: Op) {
         };
         let (cancelled, error) = match r {
             Ok(c) => (c, None),
-            // COPYENGINE_E_USER_CANCELLED and ERROR_CANCELLED are not failures.
-            Err(e) if matches!(e.code().0 as u32, 0x8027_0000 | 0x8007_04C7) => (true, None),
+            Err(e) if was_cancelled(&e) => (true, None),
             Err(e) => (false, Some(e.message())),
         };
         mail.send(Done::Op(Outcome {
@@ -46,6 +45,11 @@ pub fn run_async(mail: &Mail, op: Op) {
             error,
         }));
     });
+}
+
+/// COPYENGINE_E_USER_CANCELLED and ERROR_CANCELLED are not failures.
+pub fn was_cancelled(e: &windows::core::Error) -> bool {
+    matches!(e.code().0 as u32, 0x8027_0000 | 0x8007_04C7)
 }
 
 /// Returns whether something was cancelled. `quiet` shows no windows (tests).
