@@ -93,6 +93,53 @@ pub fn foreground_fullscreen(own_pid: u32) -> Option<Fullscreen> {
     }
 }
 
+/// The foreground window, when it belongs to `exe` (a game seen in fullscreen
+/// before), has no frame and was pushed beside a bar instead of covering its
+/// monitor. Restoring a window places it in work-area coordinates, so a game that
+/// comes back from Alt+Tab can land shifted by the bar's width (or shrunk to the
+/// work area), and then it no longer counts as fullscreen. Returns the window and
+/// its monitor's rectangle.
+pub fn game_pushed_aside(own_pid: u32, exe: &str) -> Option<(HWND, RECT)> {
+    if exe.is_empty() {
+        return None;
+    }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() || IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let pid = window_pid(hwnd);
+        if pid == own_pid {
+            return None;
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let borderless = style & WS_CAPTION.0 != WS_CAPTION.0 && style & WS_THICKFRAME.0 == 0;
+        if !borderless {
+            return None;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (mon, work) = monitor_rects(monitor);
+        if work == mon {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let covers = r.left <= mon.left
+            && r.top <= mon.top
+            && r.right >= mon.right
+            && r.bottom >= mon.bottom;
+        let big = r.right - r.left >= work.right - work.left - 2
+            && r.bottom - r.top >= work.bottom - work.top - 2;
+        if covers || !big {
+            return None;
+        }
+        if process_path(pid).as_deref() != Some(exe) {
+            return None;
+        }
+        Some((hwnd, mon))
+    }
+}
+
 /// Lists running processes, remembering each executable path so that only new
 /// processes are looked up.
 #[derive(Default)]

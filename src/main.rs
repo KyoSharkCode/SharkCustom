@@ -302,6 +302,11 @@ mod app {
         note_slot: crate::ai::Slot,
         /// The day the note of the day was last asked for ("YYYY-MM-DD"): once a day.
         note_day: String,
+        /// Last game seen in fullscreen (its executable), to put it back if it returns
+        /// from Alt+Tab pushed beside the bar.
+        last_game: Option<String>,
+        /// Window put back, how many times and since when (to never fight a game).
+        regrow: Option<(isize, u8, Instant)>,
         /// Our own Alt+Tab.
         switcher: Option<crate::switcher::Switcher>,
         /// Clipboard history (`portapapeles.json`).
@@ -497,6 +502,8 @@ mod app {
             ai_slot: Default::default(),
             note_slot: Default::default(),
             note_day: String::new(),
+            last_game: None,
+            regrow: None,
             switcher: None,
             clip: load_clip(),
             clip_listening: false,
@@ -1876,8 +1883,18 @@ mod app {
                     .sample(self.own_pid)
                     .map(|(v, pid)| (v, self.scanner.name_of(pid)));
             }
+            let fullscreen = sensors::foreground_fullscreen(self.own_pid);
+            match &fullscreen {
+                Some(f)
+                    if f.exclusive || crate::gamemode::is_game(&f.exe, &self.cfg.modo_juego) =>
+                {
+                    self.last_game = Some(f.exe.clone());
+                }
+                None => self.regrow_game(),
+                _ => {}
+            }
             let inputs = Inputs {
-                fullscreen: sensors::foreground_fullscreen(self.own_pid),
+                fullscreen,
                 processes: std::mem::take(&mut self.processes),
                 gpu_top: self.gpu_top.clone(),
                 live: self.is_live(),
@@ -1909,6 +1926,47 @@ mod app {
                 self.sync_obs_watch();
                 self.update_winkey();
                 self.refresh_pill();
+            }
+        }
+
+        /// A game that was fullscreen came back from Alt+Tab shifted beside the bar:
+        /// give it its whole monitor again, so it is fullscreen and the bar sleeps.
+        /// At most twice per window in half a minute, in case the game wants it so.
+        fn regrow_game(&mut self) {
+            let Some(exe) = &self.last_game else { return };
+            let Some((h, mon)) = sensors::game_pushed_aside(self.own_pid, exe) else {
+                return;
+            };
+            let key = h.0 as isize;
+            let tries = match self.regrow {
+                Some((k, n, since)) if k == key && since.elapsed() < Duration::from_secs(30) => n,
+                _ => 0,
+            };
+            if tries >= 2 {
+                return;
+            }
+            self.regrow = Some((
+                key,
+                tries + 1,
+                match self.regrow {
+                    Some((k, _, since)) if tries > 0 && k == key => since,
+                    _ => Instant::now(),
+                },
+            ));
+            let name = crate::gamemode::exe_name(exe).to_string();
+            crate::log!(
+                "Juego desplazado junto a la barra al volver: lo devuelvo a pantalla completa ({name})"
+            );
+            unsafe {
+                let _ = SetWindowPos(
+                    h,
+                    None,
+                    mon.left,
+                    mon.top,
+                    mon.right - mon.left,
+                    mon.bottom - mon.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
             }
         }
 
