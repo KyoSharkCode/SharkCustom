@@ -42,6 +42,16 @@ jobs:
           $p = Start-Process target/release/sharkfiles.exe -ArgumentList "--captura","capturas" -Wait -PassThru
           if (Test-Path sharkfiles-error.txt) { Get-Content sharkfiles-error.txt -Encoding utf8 }
           exit $p.ExitCode
+      # The cloud sessions that write this app can read logs but not artifacts.
+      - name: Capturas en el registro
+        if: contains(github.event.head_commit.message, '[capturas]')
+        shell: bash
+        run: |
+          for f in capturas/*.png; do
+            echo "@@@ $(basename "$f")"
+            base64 -w 4000 "$f"
+          done
+          echo "@@@ fin"
       - name: Probar con archivos de verdad
         if: success() || failure()
         shell: pwsh
