@@ -3,7 +3,8 @@
 //!
 //! States:
 //! - Normal: everything on.
-//! - Light: no animations, frozen widgets (OBS open, a game or heavy app open, or GPU busy).
+//! - Light: no animations, frozen widgets (OBS open or streaming, a game or heavy app
+//!   open, or GPU busy).
 //! - Sleeping (per monitor): nothing drawn on the monitor that shows a fullscreen app.
 
 use crate::config::GameModeConfig;
@@ -32,6 +33,8 @@ pub struct Inputs {
     pub processes: Vec<String>,
     /// Highest GPU usage by another process: (percent, exe name).
     pub gpu_top: Option<(f64, String)>,
+    /// "En directo" is on (OBS streaming, or turned on by hand).
+    pub live: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +138,9 @@ impl Detector {
         self.update_gpu(now, inp);
 
         let mut reasons = Vec::new();
-        if obs {
+        if inp.live {
+            reasons.push("en directo".to_string());
+        } else if obs {
             reasons.push("OBS abierto".to_string());
         }
         if let Some(g) = inp.processes.iter().find(|p| is_game(p, &self.cfg)) {
@@ -305,6 +310,7 @@ mod tests {
             }),
             processes: vec![LOL.into()],
             gpu_top: None,
+            live: false,
         };
         assert_eq!(d.update(t0, &fs).sleeping_monitor, None);
         assert_eq!(d.update(secs(t0, 1), &fs).sleeping_monitor, None);
@@ -316,6 +322,7 @@ mod tests {
             fullscreen: None,
             processes: vec![LOL.into()],
             gpu_top: None,
+            live: false,
         };
         assert_eq!(d.update(secs(t0, 3), &out).sleeping_monitor, Some(1));
         assert_eq!(d.update(secs(t0, 7), &out).sleeping_monitor, Some(1));
@@ -337,6 +344,7 @@ mod tests {
             }),
             processes: vec![chrome.into()],
             gpu_top: None,
+            live: false,
         };
         d.update(t0, &inp);
         let s = d.update(secs(t0, 2), &inp);
@@ -406,5 +414,19 @@ mod tests {
         );
         assert_eq!(s.level, Level::Normal);
         assert!(s.obs);
+    }
+
+    #[test]
+    fn streaming_is_light() {
+        let mut d = Detector::new(cfg());
+        let s = d.update(
+            Instant::now(),
+            &Inputs {
+                live: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.level, Level::Light);
+        assert_eq!(s.reasons, vec!["en directo".to_string()]);
     }
 }

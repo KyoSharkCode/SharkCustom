@@ -53,7 +53,10 @@ enum Kind {
     Logo,
     Sep,
     App(usize),
-    Status,
+    /// Gamepad that lights up in performance (light) mode.
+    Perf,
+    /// Waves that light up while "En directo" is on.
+    Live,
     /// Speaker: opens the audio panel; the wheel changes the volume.
     Volume,
     /// Network status: opens Windows' network panel.
@@ -81,6 +84,8 @@ pub enum Click {
     Clock(i32, i32),
     /// The bell: Windows' notification centre.
     Bell,
+    /// The space at the top where the island rests while docked.
+    Island,
 }
 
 pub struct Bar {
@@ -101,6 +106,10 @@ pub struct Bar {
     /// The island rests at the top of this bar: keep that space free.
     island_slot: bool,
     pub level: Level,
+    /// "En directo" is on.
+    live: bool,
+    /// Pinned and other apps, to lay out again when a status icon comes or goes.
+    n_apps: (usize, usize),
     elems: Vec<(Kind, D2D_RECT_F)>,
     content: f32,
     rise: f32,
@@ -153,6 +162,8 @@ impl Bar {
             foot: mode == Mode::Visible,
             island_slot: primary && full && edge == Edge::Left && cfg.isla.mostrar,
             level: Level::Normal,
+            live: false,
+            n_apps: (n_pinned, n_extra),
             elems: Vec::new(),
             content: 0.0,
             rise: r0,
@@ -218,22 +229,33 @@ impl Bar {
         self.body() as i32
     }
 
+    /// Status icons shown now, top to bottom (only those that are on).
+    fn status_icons(&self) -> Vec<Kind> {
+        if !self.show_status {
+            return Vec::new();
+        }
+        let mut v = Vec::new();
+        if self.level == Level::Light {
+            v.push(Kind::Perf);
+        }
+        if self.live {
+            v.push(Kind::Live);
+        }
+        v
+    }
+
     fn layout(&mut self, n_pinned: usize, n_extra: usize) {
-        let (pad, item, gap, sep, dot) = (
-            self.px(6.0),
-            self.px(36.0),
-            self.px(4.0),
-            self.px(13.0),
-            self.px(16.0),
-        );
+        self.n_apps = (n_pinned, n_extra);
+        let (pad, item, gap, sep) = (self.px(6.0), self.px(36.0), self.px(4.0), self.px(13.0));
         let mut kinds = vec![Kind::Logo, Kind::Sep];
         kinds.extend((0..n_pinned).map(Kind::App));
         if n_pinned > 0 && n_extra > 0 {
             kinds.push(Kind::Sep);
         }
         kinds.extend((n_pinned..n_pinned + n_extra).map(Kind::App));
-        if self.show_status {
-            kinds.push(Kind::Status);
+        // Status icons go after the apps, unless the foot (below) carries them.
+        if !(self.foot && self.full) {
+            kinds.extend(self.status_icons());
         }
         // Wave bar: the tray button and clock close the block. Full bar: they sit at
         // the foot of the edge (added below).
@@ -260,8 +282,9 @@ impl Bar {
             }
             let len = match k {
                 Kind::Sep => sep,
-                Kind::Status => dot,
-                Kind::Tray | Kind::Volume | Kind::Net | Kind::Bell => self.px(28.0),
+                Kind::Tray | Kind::Perf | Kind::Live | Kind::Volume | Kind::Net | Kind::Bell => {
+                    self.px(28.0)
+                }
                 Kind::Clock => {
                     if crate::config::CLOCK_12H.load(std::sync::atomic::Ordering::Relaxed) {
                         self.px(88.0)
@@ -298,6 +321,12 @@ impl Bar {
             let net_top = tray_top - gap - tray;
             let vol_top = net_top - gap - tray;
             let sep_top = vol_top - sep;
+            // Status icons right above the speaker and the network.
+            let mut y = sep_top;
+            for k in self.status_icons().into_iter().rev() {
+                y -= gap + tray;
+                self.elems.push((k, rect(pad, y, pad + item, y + tray)));
+            }
             self.elems
                 .push((Kind::Volume, rect(pad, vol_top, pad + item, vol_top + tray)));
             self.elems
@@ -498,8 +527,20 @@ impl Bar {
     pub fn set_level(&mut self, level: Level, ctx: &Ctx) {
         if self.level != level {
             self.level = level;
-            self.draw(ctx);
+            self.relayout(ctx);
         }
+    }
+
+    pub fn set_live(&mut self, live: bool, ctx: &Ctx) {
+        if self.live != live {
+            self.live = live;
+            self.relayout(ctx);
+        }
+    }
+
+    fn relayout(&mut self, ctx: &Ctx) {
+        let (p, e) = self.n_apps;
+        self.set_apps(p, e, ctx);
     }
 
     /// A window got maximized (or stopped being maximized) on this monitor.
@@ -884,20 +925,26 @@ impl Bar {
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
-                    Kind::Status => {
-                        let col = match self.level {
-                            Level::Normal => color(ar, ag, ab, 0.9 * alpha),
-                            Level::Light => th::warn(0.9 * alpha),
-                        };
-                        let d = self.px(3.0);
-                        dc.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: v(cx, cy),
-                                radiusX: d,
-                                radiusY: d,
-                            },
-                            &gfx.brush(col)?,
+                    Kind::Perf => {
+                        let f = gfx.icon_format(self.px(16.0))?;
+                        let b = gfx.brush(th::warn(alpha))?;
+                        let g: Vec<u16> = "\u{E7FC}".encode_utf16().collect();
+                        dc.DrawText(
+                            &g,
+                            &f,
+                            &rect(
+                                r.left - self.px(6.0),
+                                r.top,
+                                r.right + self.px(6.0),
+                                r.bottom,
+                            ),
+                            &b,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            DWRITE_MEASURING_MODE_NATURAL,
                         );
+                    }
+                    Kind::Live => {
+                        self.paint_waves(gfx, dc, cx, cy, &gfx.brush(th::bad(alpha))?)?;
                     }
                 }
             }
@@ -1112,7 +1159,20 @@ impl Bar {
         }
     }
 
+    /// True when (x, y), in window coordinates, falls on the docked island's space.
+    fn on_island_slot(&self, x: i32, y: i32) -> bool {
+        if !self.island_slot || self.mode == Mode::Hidden {
+            return false;
+        }
+        let r = self.map(rect(0.0, 0.0, self.body(), self.px(10.0 + 44.0 + 4.0)));
+        let (x, y) = (x as f32, y as f32);
+        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    }
+
     pub fn click(&mut self, x: i32, y: i32, ctx: &Ctx) -> Click {
+        if self.on_island_slot(x, y) {
+            return Click::Island;
+        }
         match self.hit(x, y).map(|i| self.elems[i].0) {
             Some(Kind::Logo) => {
                 let mut pt = POINT { x, y };
@@ -1165,6 +1225,56 @@ impl Bar {
             }
             _ => Click::None,
         }
+    }
+
+    /// Broadcast waves: a dot with two arcs on each side ("En directo").
+    fn paint_waves(
+        &self,
+        gfx: &Gfx,
+        dc: &ID2D1DeviceContext,
+        cx: f32,
+        cy: f32,
+        brush: &ID2D1SolidColorBrush,
+    ) -> Result<()> {
+        let k = self.px(18.0) / 24.0;
+        let lw = (1.8 * k).max(1.0);
+        unsafe {
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: v(cx, cy),
+                    radiusX: 2.2 * k,
+                    radiusY: 2.2 * k,
+                },
+                brush,
+            );
+            for r in [5.0 * k, 9.0 * k] {
+                // 90° arcs centred on the left and the right.
+                let d = r * std::f32::consts::FRAC_1_SQRT_2;
+                for side in [-1.0f32, 1.0] {
+                    let geo = gfx.factory.CreatePathGeometry()?;
+                    let sink = geo.Open()?;
+                    sink.BeginFigure(v(cx + side * d, cy - d), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: v(cx + side * d, cy + d),
+                        size: D2D_SIZE_F {
+                            width: r,
+                            height: r,
+                        },
+                        rotationAngle: 0.0,
+                        sweepDirection: if side > 0.0 {
+                            D2D1_SWEEP_DIRECTION_CLOCKWISE
+                        } else {
+                            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                        },
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    dc.DrawGeometry(&geo, brush, lw, None);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Day, hours, minutes and date stacked in the bar's width.

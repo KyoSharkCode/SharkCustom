@@ -312,6 +312,23 @@ pub fn running_windows() -> Running {
     map
 }
 
+/// App windows in Z order (the front one first), which is the order they were last
+/// used in: what Alt+Tab lists.
+pub fn windows_in_z_order() -> Vec<HWND> {
+    let mut v: Vec<HWND> = Vec::new();
+    unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let v = unsafe { &mut *(lp.0 as *mut Vec<HWND>) };
+        if is_app_window(hwnd) {
+            v.push(hwnd);
+        }
+        true.into()
+    }
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut v as *mut Vec<HWND> as isize));
+    }
+    v
+}
+
 unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
     let map = unsafe { &mut *(lp.0 as *mut Running) };
     if is_app_window(hwnd)
