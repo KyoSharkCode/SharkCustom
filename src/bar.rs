@@ -64,6 +64,8 @@ enum Kind {
     Clock,
     /// Notifications (above the clock).
     Bell,
+    /// Thin strip at the very foot: shows the desktop, like Windows' corner.
+    Desktop,
 }
 
 pub enum Click {
@@ -270,7 +272,13 @@ impl Bar {
             .collect();
         if self.foot && self.full {
             let (clock, tray) = (self.px(76.0), self.px(28.0));
-            let clock_top = self.along() - pad - clock;
+            let desk = self.px(10.0);
+            let desk_top = self.along() - pad - desk;
+            self.elems.push((
+                Kind::Desktop,
+                rect(pad, desk_top, pad + item, desk_top + desk),
+            ));
+            let clock_top = desk_top - gap - clock;
             let bell_top = clock_top - gap - tray;
             let tray_top = bell_top - gap - tray;
             let sep_top = tray_top - sep;
@@ -772,6 +780,20 @@ impl Bar {
                     Kind::Clock => {
                         self.paint_clock(gfx, dc, r, alpha)?;
                     }
+                    Kind::Desktop => {
+                        let on = self.hover == Some(i);
+                        if on {
+                            dc.FillRoundedRectangle(&rrect(r, self.px(4.0)), &hover);
+                        }
+                        // A short line across the strip, stronger on hover.
+                        let l = self.px(if on { 14.0 } else { 10.0 });
+                        let (a, b) = match self.edge {
+                            Edge::Bottom => (v(cx, cy - l / 2.0), v(cx, cy + l / 2.0)),
+                            _ => (v(cx - l / 2.0, cy), v(cx + l / 2.0, cy)),
+                        };
+                        let pen = gfx.brush(th::text(if on { 0.8 } else { 0.25 } * alpha))?;
+                        dc.DrawLine(a, b, &pen, self.px(2.0).max(1.0), None);
+                    }
                     Kind::Bell => {
                         if self.hover == Some(i) {
                             dc.FillRoundedRectangle(&rrect(r, self.px(8.0)), &hover);
@@ -975,6 +997,7 @@ impl Bar {
                     | Kind::Net
                     | Kind::Clock
                     | Kind::Bell
+                    | Kind::Desktop
             ) && x >= r.left
                 && x < r.right
                 && y >= r.top
@@ -1085,6 +1108,10 @@ impl Bar {
                 Click::None
             }
             Some(Kind::Bell) => Click::Bell,
+            Some(Kind::Desktop) => {
+                crate::winkey::show_desktop();
+                Click::None
+            }
             Some(k @ (Kind::Tray | Kind::Volume | Kind::Net | Kind::Clock)) => {
                 let Some((_, cr)) = self.elems.iter().find(|(e, _)| *e == k) else {
                     return Click::None;

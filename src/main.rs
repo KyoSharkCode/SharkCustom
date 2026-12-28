@@ -32,6 +32,8 @@ mod gfx;
 #[cfg(windows)]
 mod island;
 #[cfg(windows)]
+mod jumplist;
+#[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
 mod logo;
@@ -211,6 +213,8 @@ mod app {
         preview: Option<crate::previewpanel::Preview>,
         /// App under the mouse waiting for its preview: (bar window, app index).
         preview_want: Option<(HWND, usize)>,
+        /// Pinned app held down on a bar: (bar, app index now, press point, moved).
+        drag: Option<(HWND, usize, (i32, i32), bool)>,
         /// Monitors where Windows reports a fullscreen app (same signal as the taskbar).
         fullscreen: std::collections::HashSet<isize>,
         reserves: Vec<AppBar>,
@@ -367,6 +371,7 @@ mod app {
             calendar: None,
             preview: None,
             preview_want: None,
+            drag: None,
             logo: crate::logo::Logo {
                 style: crate::logo::Style::Grid,
                 image: None,
@@ -967,6 +972,68 @@ mod app {
             unsafe {
                 let _ = KillTimer(Some(main_hwnd()), TIMER_PREVIEW_CHECK);
             }
+        }
+
+        /// Dragging a pinned app: it swaps places live as the mouse passes others.
+        fn drag_to(&mut self, bar: HWND, x: i32, y: i32) {
+            let Some((b, from, (px, py), moved)) = self.drag else {
+                return;
+            };
+            if b != bar {
+                return;
+            }
+            if !moved {
+                let far = (x - px).abs().max((y - py).abs()) > 6;
+                if !far {
+                    return;
+                }
+                self.close_preview();
+            }
+            let to = self
+                .bar_index(bar)
+                .and_then(|i| self.bars[i].app_at(x, y))
+                .filter(|&i| i < self.pinned && i < self.pins.len());
+            let mut now = from;
+            if let Some(to) = to
+                && to != from
+                && from < self.pins.len()
+            {
+                let pin = self.pins.remove(from);
+                self.pins.insert(to, pin);
+                let app = self.apps.remove(from);
+                self.apps.insert(to, app);
+                now = to;
+                let ctx = Ctx {
+                    gfx: &self.gfx,
+                    logo: &self.logo,
+                    apps: &self.apps,
+                    running: &self.running,
+                    attention: &self.attention,
+                };
+                for b in &mut self.bars {
+                    b.draw(&ctx);
+                }
+            }
+            self.drag = Some((b, now, (px, py), true));
+        }
+
+        /// The AppUserModelID behind bar app `i`, to find its recent files: its own
+        /// app id, the one its window declares, or the exe's implicit id.
+        fn app_aumid(&self, i: usize) -> Option<String> {
+            let app = self.apps.get(i)?;
+            if let Some(id) = &app.app_id {
+                return Some(id.clone());
+            }
+            if let Some(id) = self
+                .running
+                .get(&app.target)
+                .and_then(|w| w.first())
+                .and_then(|&h| crate::jumplist::window_aumid(h))
+            {
+                return Some(id);
+            }
+            let file = std::path::Path::new(&app.target).file_name()?.to_str()?;
+            self.launcher.as_ref()?.id_for_exe(file)
         }
 
         /// Whether the cursor is on bar `bar`'s app `idx`.
@@ -2072,11 +2139,44 @@ mod app {
     }
 
     /// Small right-click menu for an app: pin or unpin. Returns true if chosen.
-    fn pin_menu(owner: HWND, pinned: bool) -> bool {
+    enum AppMenu {
+        Nothing,
+        Pin,
+        New,
+        Close,
+        Recent(usize),
+    }
+
+    /// Right-click menu of a bar app: recent files, new window, close, pin.
+    fn app_menu(
+        owner: HWND,
+        pinned: bool,
+        recent: &[crate::jumplist::Recent],
+        open_windows: usize,
+    ) -> AppMenu {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
-                return false;
+                return AppMenu::Nothing;
             };
+            if !recent.is_empty() {
+                let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w!("Recientes"));
+                for (k, r) in recent.iter().enumerate() {
+                    // A lone "&" would underline the next letter.
+                    let name = windows::core::HSTRING::from(r.name.replace('&', "&&"));
+                    let _ = AppendMenuW(menu, MF_STRING, 100 + k, &name);
+                }
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            }
+            let _ = AppendMenuW(menu, MF_STRING, 2, w!("Abrir otra ventana"));
+            match open_windows {
+                0 => {}
+                1 => {
+                    let _ = AppendMenuW(menu, MF_STRING, 3, w!("Cerrar ventana"));
+                }
+                _ => {
+                    let _ = AppendMenuW(menu, MF_STRING, 3, w!("Cerrar todas las ventanas"));
+                }
+            }
             let text = if pinned {
                 w!("Quitar de la barra")
             } else {
@@ -2097,7 +2197,13 @@ mod app {
             )
             .0;
             let _ = DestroyMenu(menu);
-            cmd == 1
+            match cmd {
+                1 => AppMenu::Pin,
+                2 => AppMenu::New,
+                3 => AppMenu::Close,
+                k if k >= 100 => AppMenu::Recent((k - 100) as usize),
+                _ => AppMenu::Nothing,
+            }
         }
     }
 
@@ -2683,6 +2789,20 @@ mod app {
                 }
                 LRESULT(0)
             }
+            WM_APP_LAUNCHER if lp.0 == 1 => {
+                // Win+1…9: that app on the bar (Shift: a new window).
+                with_app(|a| {
+                    a.close_preview();
+                    if let Some(app) = a.apps.get(wp.0 & 0xFF) {
+                        if wp.0 & 0x100 != 0 {
+                            apps::launch_new(app);
+                        } else {
+                            apps::activate_or_launch(app, &a.running);
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
             WM_APP_LAUNCHER => {
                 with_app(|a| a.toggle_launcher());
                 LRESULT(0)
@@ -2773,6 +2893,26 @@ mod app {
     unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         match msg {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONDOWN => {
+                // A pinned app may be dragged to a new place.
+                let (x, y) = lparam_point(lp.0);
+                let held = with_app(|a| {
+                    let i = a.bar_index(hwnd).and_then(|b| a.bars[b].app_at(x, y))?;
+                    (i < a.pinned).then(|| a.drag = Some((hwnd, i, (x, y), false)))
+                })
+                .flatten();
+                if held.is_some() {
+                    unsafe {
+                        windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE if with_app(|a| a.drag.is_some()).unwrap_or(false) => {
+                let (x, y) = lparam_point(lp.0);
+                with_app(|a| a.drag_to(hwnd, x, y));
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp.0);
                 with_app(|a| {
@@ -2812,6 +2952,19 @@ mod app {
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
                 with_app(|a| a.close_preview());
+                if msg == WM_LBUTTONUP {
+                    let drag = with_app(|a| a.drag.take()).flatten();
+                    if drag.is_some() {
+                        unsafe {
+                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                        }
+                    }
+                    if let Some((_, _, _, true)) = drag {
+                        // Dropped after moving: keep the new order, no click.
+                        with_app(|a| a.set_pins(a.pins.clone()));
+                        return LRESULT(0);
+                    }
+                }
                 if msg == WM_LBUTTONUP && (wp.0 & 0x0004) != 0 {
                     // Shift+click on an app: one more window, like Windows.
                     let launched = with_app(|a| {
@@ -2832,18 +2985,45 @@ mod app {
                     let hit = with_app(|a| {
                         let i = a.bar_index(hwnd).and_then(|b| a.bars[b].app_at(x, y))?;
                         let target = a.apps.get(i)?.target.clone();
-                        Some((i, i < a.pinned, target))
+                        let wins = a.running.get(&target).cloned().unwrap_or_default();
+                        Some((i, i < a.pinned, target, wins, a.app_aumid(i)))
                     })
                     .flatten();
-                    if let Some((i, pinned, target)) = hit {
-                        if pin_menu(main_hwnd(), pinned) {
-                            with_app(|a| {
-                                if pinned {
-                                    a.unpin(i);
-                                } else if !target.is_empty() {
-                                    a.pin(Pin::Path(target));
+                    if let Some((i, pinned, target, wins, aumid)) = hit {
+                        let recent = aumid
+                            .map(|id| crate::jumplist::recent(&id, 8))
+                            .unwrap_or_default();
+                        match app_menu(main_hwnd(), pinned, &recent, wins.len()) {
+                            AppMenu::Pin => {
+                                with_app(|a| {
+                                    if pinned {
+                                        a.unpin(i);
+                                    } else if !target.is_empty() {
+                                        a.pin(Pin::Path(target));
+                                    }
+                                });
+                            }
+                            AppMenu::New => {
+                                with_app(|a| {
+                                    if let Some(app) = a.apps.get(i) {
+                                        apps::launch_new(app);
+                                    }
+                                });
+                            }
+                            AppMenu::Close => {
+                                for w in wins {
+                                    unsafe {
+                                        let _ =
+                                            PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0));
+                                    }
                                 }
-                            });
+                            }
+                            AppMenu::Recent(k) => {
+                                if let Some(r) = recent.get(k) {
+                                    crate::jumplist::open(r);
+                                }
+                            }
+                            AppMenu::Nothing => {}
                         }
                         return LRESULT(0);
                     }

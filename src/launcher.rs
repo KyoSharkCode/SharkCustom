@@ -191,6 +191,18 @@ fn short(name: &str, max: usize) -> String {
 }
 
 impl Launcher {
+    /// Shell id of the indexed app whose id ends with this file name (an exe's
+    /// implicit AppUserModelID), once the index is ready.
+    pub fn id_for_exe(&self, file: &str) -> Option<String> {
+        let file = format!("\\{}", file.to_lowercase());
+        let index = self.index.lock().ok()?;
+        index
+            .as_ref()?
+            .iter()
+            .find(|e| e.id.to_lowercase().ends_with(&file))
+            .map(|e| e.id.clone())
+    }
+
     pub fn new(class: PCWSTR) -> Option<Launcher> {
         let hwnd = unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
