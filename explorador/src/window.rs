@@ -170,7 +170,8 @@ pub fn create() -> Result<HWND> {
             hInstance: inst,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             // Icon number 1 of the program (see build.rs).
-            hIcon: LoadIconW(Some(inst), PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hIcon: LoadIconW(Some(inst), PCWSTR(std::ptr::without_provenance(1)))
+                .unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
         });
