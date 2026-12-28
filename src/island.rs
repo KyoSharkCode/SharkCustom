@@ -449,6 +449,9 @@ impl Island {
                 let growing = self.expanding || self.expanded;
                 let bg = if growing {
                     gfx.brush(th::surface(0.98))?
+                } else if docked && !animating {
+                    // Resting on the bar: a soft tint of it, not a separate box.
+                    gfx.brush(th::ink(0.07))?
                 } else {
                     gfx.brush(th::surface3(1.0))?
                 };
