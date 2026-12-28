@@ -911,7 +911,9 @@ impl App {
         if let Some(q) = &mut self.quick {
             q.media = None;
         }
-        let text = if e == MF_E_NO_AUDIO_PLAYBACK_DEVICE {
+        // The second one is what a song gives when there are no speakers at all.
+        let silent = [MF_E_NO_AUDIO_PLAYBACK_DEVICE, MF_E_CANNOT_CREATE_SINK];
+        let text = if silent.contains(&e) {
             "No hay ninguna salida de sonido"
         } else {
             "Windows no puede reproducir este archivo aquí. Prueba con «Abrir»"
@@ -921,15 +923,6 @@ impl App {
 
     /// An event of the player `id`.
     pub fn media_event(&mut self, event: i32, id: u64) {
-        crate::log!(
-            "DIAG {id} evento {event} {:?}",
-            self.quick.as_ref().map(|q| (
-                q.opened.elapsed(),
-                q.media
-                    .as_ref()
-                    .map(|m| (m.length(), m.position(), m.error()))
-            ))
-        );
         let media = self.quick.as_mut().and_then(|q| q.media.as_mut());
         let Some(m) = media.filter(|m| m.id == id) else {
             return;

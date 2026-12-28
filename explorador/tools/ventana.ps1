@@ -104,8 +104,9 @@ Check ((Area) -ne $two) "se puede adelantar en pausa"
 Key " "; Start-Sleep 1; Shot "23e-cerrado"
 Check (Free $mp4) "al cerrar la vista, el video queda libre"
 Move-To ($c + 2 * $step) $y; Button 2; Button 4; Start-Sleep -Milliseconds 300
-Key " "; Start-Sleep 1; Key "p"; Start-Sleep 2; Shot "23f-audio"; Start-Sleep 8; Shot "23g-audio"
-Get-CimInstance Win32_SoundDevice | Format-List Name, Status; Get-Service Audiosrv, AudioEndpointBuilder | Format-Table
+Key " "; Start-Sleep 1; Key "p"; Start-Sleep 2; Shot "23f-audio"
+# GitHub's machine has no sound: the app has to say so, and not wait for ever.
+Start-Sleep 3; Shot "23g-sin-sonido"
 Key " "; Start-Sleep 1
 Check (Free $wav) "al cerrar la vista, el audio queda libre"
 Start-Sleep 3
