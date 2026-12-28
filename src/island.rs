@@ -229,50 +229,25 @@ impl Island {
         }
     }
 
-    /// Grows into the dashboard's rectangle. Returns Done::Expanded at once when
-    /// animations are off.
-    pub fn expand_to(&mut self, gfx: &Gfx, x: i32, y: i32, w: i32, h: i32) -> Option<Done> {
-        if self.asleep || self.expanding || self.expanded {
-            return None;
-        }
-        self.expanding = true;
-        self.go_to(gfx, (x as f32, y as f32, w as f32, h as f32));
-        if self.anim_start.is_none() {
-            return Some(self.finish());
-        }
-        None
-    }
-
     /// Awake and resting: hovering or clicking it may grow it into the dashboard.
     pub fn can_expand(&self) -> bool {
         !self.asleep && !self.expanding && !self.expanded
     }
 
-    /// The dashboard is already on screen on top of the grown island: hide the island.
-    pub fn hide_under_dash(&mut self) {
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
-        }
+    /// The dashboard grows out of the island (a compositor animation) and the island
+    /// stays where it is, quiet while the dashboard is open.
+    pub fn set_open(&mut self, open: bool) {
+        self.expanding = false;
+        self.expanded = open;
     }
 
-    /// The dashboard closed: shrink back from its rectangle.
-    pub fn collapse_from(&mut self, gfx: &Gfx, r: RECT) {
-        if !self.expanded && !self.expanding {
-            return;
+    /// Screen centre of the island: where the dashboard grows from and goes back to.
+    pub fn center(&self) -> (i32, i32) {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut r);
         }
-        self.expanded = false;
-        self.expanding = false;
-        if self.asleep {
-            return;
-        }
-        self.cur = (
-            r.left as f32,
-            r.top as f32,
-            (r.right - r.left) as f32,
-            (r.bottom - r.top) as f32,
-        );
-        let target = self.compact_rect();
-        self.go_to(gfx, target);
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
     }
 
     /// Moves to wherever it should rest now (after a change of state).
@@ -446,7 +421,7 @@ impl Island {
         let res = gfx.draw(s, |dc| {
             let paint = || -> Result<()> {
                 // Growing into the dashboard: take its colour.
-                let growing = self.expanding || self.expanded;
+                let growing = self.expanding;
                 let bg = if growing {
                     gfx.brush(th::surface(0.98))?
                 } else if docked && !animating {

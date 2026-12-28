@@ -1296,16 +1296,13 @@ mod app {
         }
 
         fn close_dash(&mut self) {
-            let mut was_open = None;
+            let to = self.island.as_ref().map(|i| i.center()).unwrap_or_default();
             if let Some(d) = &mut self.dash {
-                if d.is_open() {
-                    was_open = Some(d.rect());
-                }
-                d.close();
+                d.close(&self.gfx, to);
                 d.hover_mode = false;
             }
-            if let (Some(i), Some(r)) = (&mut self.island, was_open) {
-                i.collapse_from(&self.gfx, r);
+            if let Some(i) = &mut self.island {
+                i.set_open(false);
             }
             self.sampler = None;
             if let Some(m) = &self.media {
@@ -1375,14 +1372,12 @@ mod app {
                 self.prepare_dash();
                 self.start_dash_data();
             }
+            // The dashboard grows straight out of the island, animated by the
+            // compositor (smoother than resizing the island window frame by frame).
             let Some(i) = &mut self.island else { return };
-            let (w, h) = DashPanel::size(i.scale());
-            let (x, y) = i.dash_origin(w);
-            let done = i.expand_to(&self.gfx, x, y, w, h);
+            i.set_open(true);
             self.island_hover = hover;
-            if done == Some(crate::island::Done::Expanded) {
-                self.show_island_dash();
-            }
+            self.show_island_dash();
         }
 
         /// The island finished growing: the real dashboard takes its place.
@@ -1402,16 +1397,9 @@ mod app {
                 Some(s) => s.sample(),
                 None => self.start_dash_data(),
             };
+            let from = self.island.as_ref().map(|i| i.center()).unwrap_or_default();
             if let Some(d) = &mut self.dash {
-                d.open_at(&self.gfx, usage, x, y, scale, hover);
-            }
-            // Wait for the dashboard to be composed before hiding the grown island
-            // under it, so there is no empty frame in between.
-            unsafe {
-                let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-            }
-            if let Some(i) = &mut self.island {
-                i.hide_under_dash();
+                d.open_at(&self.gfx, usage, x, y, scale, hover, from);
             }
         }
 
