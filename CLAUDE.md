@@ -1,0 +1,38 @@
+# SharkCustom: contexto para Claude
+
+Capa de personalización para Windows 11 de Kyo (KyoSumiVT). Kyo diseña y prueba; el código lo escribe Claude. Kyo no programa: las instrucciones para ella van en español, claras y sin jerga.
+
+No forma parte de la familia SharkTools: sus reglas (GPL, Ko-fi, web, catálogo) no se aplican salvo que Kyo lo pida.
+
+## Reglas
+
+- Rust nativo, sin navegador embebido ni frameworks web. Gráficos: D3D11 + Direct2D + DirectWrite + DirectComposition (crate `windows` 0.61).
+- El consumo manda: nada se redibuja en bucle; solo se dibuja cuando algo cambia. Cualquier sondeo periódico debe justificarse y ser barato.
+- Nunca inyectar código en otros procesos ni abrir procesos con permisos de lectura de memoria (antitrampas). Solo `PROCESS_QUERY_LIMITED_INFORMATION`.
+- Comentarios del código en inglés. Textos de interfaz, registro y `config.toml` en español.
+- Datos en `%APPDATA%\KyoSumiVT\SharkCustom` (`config.toml`, `registro.log`).
+- Sin paletas de marca de KyoSumi: estética neutra y sobria.
+
+## Estructura
+
+- `main.rs`: arranque, ventanas, bucle de mensajes, menú y aplicación de estados.
+- `gamemode.rs`: lógica pura del modo juego (con tests). `sensors.rs`: lectura de Windows (ventana en primer plano, procesos, GPU por PDH).
+- `layout.rs`: colocación por monitor (lógica pura, con tests). `monitors.rs`: lista de monitores y tabletas.
+- `taskbar.rs`: ocultar (fantasma: capa transparente y sin clics + auto-ocultar) y restaurar la barra de Windows; vigilante (`--vigilante <pid>`) y `--restaurar`.
+- `tray.rs`: bandeja propia (ventana oculta `Shell_TrayWnd` delante de la de Explorer; anota iconos, reenvía todo a Explorer, incluidos los `SHAppBarMessage` con su memoria compartida). `traydata.rs`: lectura de los mensajes de `Shell_NotifyIcon` (lógica pura, con tests).
+- `traypanel.rs`: panel con los iconos agrupados de la bandeja.
+- `bar.rs`, `pill.rs`: barra (visible = siempre a todo el borde; con avisos de atención, contador de ventanas, arrastrar para ordenar y franja de mostrar escritorio al pie) (coordenadas canónicas: x = distancia al borde, y = a lo largo) y pliegue. `gfx.rs`: dispositivo gráfico y superficies DirectComposition.
+- `launcher.rs`: lanzador (lista de apps de shell:AppsFolder en un hilo aparte, iconos, recientes en `recientes.txt`). `search.rs`: búsqueda (lógica pura, con tests). `winkey.rs`: tecla Windows con un gancho de teclado de bajo nivel en un hilo propio (en nuestro proceso; responde aunque el hilo principal esté ocupado; se quita con juego a pantalla completa).
+- `audio.rs`: volumen y dispositivos con Core Audio (avisos por callback, sin sondeo); el predeterminado se cambia con la interfaz no documentada `IPolicyConfig`. `audiopanel.rs`: panel de audio junto al altavoz. `net.rs`: conexión (`GetAdaptersAddresses`), internet (`INetworkListManager`), contadores (`GetIfEntry2`) y aviso de cambios (`NotifyIpInterfaceChange`). `wifi.rs`: Wi-Fi con la API WLAN (solo abierta con el panel). `netpanel.rs`: panel de red; la velocidad se mide cada segundo solo mientras está abierto.
+- `island.rs`: isla arriba en el centro (estilo notch); se anima solo al cambiar de estado (temporizador de 15 ms únicamente durante la animación). `media.rs` sigue la música por eventos de Windows (sin sondeo salvo el progreso con el panel abierto).
+- `calpanel.rs`: calendario al hacer clic en la hora (`calendar.rs`: cuadrícula del mes, lógica pura con tests). La campana de la barra abre el centro de notificaciones de Windows (`ms-actioncenter:`); uno propio necesitaría identidad de paquete (`UserNotificationListener`).
+- `dashpanel.rs`: panel de la isla (reloj, uso del PC, música). `sysinfo.rs`: CPU (`GetSystemTimes`), RAM y GPU/temperatura con `nvml.dll` cargada solo con el panel abierto. `media.rs`: música con `GlobalSystemMediaTransportControlsSessionManager` (WinRT) en un hilo propio, solo con el panel abierto.
+- `theme.rs`: paleta (oscura/clara, acento ajustado para leerse bien, tinte suave del fondo) y elección del color más vivo de una imagen (lógica pura, con tests). Los colores se piden con `gfx::th::*`; nunca colores fijos para fondos y textos. `wallpaper.rs`: lee el fondo en miniatura en un hilo y el modo claro/oscuro de Windows; se vuelve a leer solo con `WM_SETTINGCHANGE`.
+- `logo.rs`: icono del botón del lanzador (cuadrícula, relieve, cristal, agua o imagen propia), dibujado en una caja de 32×32 con el color de acento.
+- `apps.rs`: apps fijadas, iconos, ventanas abiertas (varias por app, en orden Z). `previewpanel.rs`: vista previa al pasar el ratón por una app (miniaturas en vivo de DWM, título y botón de cerrar; solo el nombre si no está abierta). `jumplist.rs`: archivos recientes de una app (`IApplicationDocumentLists`), leídos solo al abrir su menú. `appbar.rs`: reserva de espacio. `autostart.rs`: inicio con Windows.
+- `config.rs`: configuración TOML con valores por defecto comentados; `save_value` edita una clave con `toml_edit` sin perder comentarios.
+- `settings.rs`: app de ajustes (ventana normal, solo existe abierta; cada cambio guarda y recarga). `settingsmodel.rs`: secciones y filas, y qué clave lee/escribe cada una (lógica pura, con tests).
+
+## Comprobar
+
+`cargo test` corre en Linux. Para la parte de Windows: `cargo clippy --target x86_64-pc-windows-msvc -- -D warnings`. El CI (`.github/workflows/build.yml`) compila en Windows y sube el ejecutable como artefacto.
