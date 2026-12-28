@@ -128,3 +128,5 @@ Check (-not (Open-One)) "Win+E vuelve al Explorador de Windows"
 Get-Content "$data/ajustes.toml" | Select-Object -First 14
 if (Test-Path "$data/registro.log") { Get-Content "$data/registro.log" -Encoding utf8 }
 Remove-Item $dir, $data -Recurse -Force
+# `reg query` leaves an error code behind when a key does not exist, as expected here.
+exit 0
