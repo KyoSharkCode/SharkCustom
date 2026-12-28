@@ -1,6 +1,6 @@
 //! The window: a borderless frame with Windows' own shadow, corners and resizing.
 
-use crate::app::{Act, App, Effect, TOAST_TIMER};
+use crate::app::{Act, App, Effect, Panel, TOAST_TIMER};
 use crate::gfx::{Gfx, RETIRE_TIMER};
 use crate::paint;
 use crate::shell::{self, DropHost};
@@ -97,7 +97,7 @@ fn scale(hwnd: HWND) -> f32 {
 }
 
 pub fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if OleInitialize(None).is_err() {
@@ -107,10 +107,25 @@ pub fn main() {
             let on = args.get(1).is_none_or(|a| a != "no");
             std::process::exit(crate::default::set(on).is_err() as i32);
         }
+        if args.first().is_some_and(|a| a == "--desinstalar") {
+            let quiet = args.get(1).is_some_and(|a| a == "--silencio");
+            std::process::exit(uninstall(quiet) as i32);
+        }
+        // The copy that has just been installed says so.
+        let fresh = args.first().is_some_and(|a| a == "--instalado");
+        if fresh {
+            args.remove(0);
+        }
         if args.first().is_some_and(|a| a.starts_with("--")) {
             std::process::exit(crate::check::main(&args));
         }
-        crate::default::refresh();
+        if crate::install::refresh() {
+            // An older version may be open: this one takes its place.
+            close_other();
+        }
+        if crate::install::hand_to_copy(&args) {
+            return;
+        }
         let start = args
             .first()
             .map(|a| crate::model::folder_arg(a))
@@ -118,7 +133,7 @@ pub fn main() {
         if hand_over(start.as_ref()) {
             return;
         }
-        if let Err(e) = open(start) {
+        if let Err(e) = open(start, fresh) {
             crate::log!("No pude abrir la ventana: {e}");
             MessageBoxW(
                 None,
@@ -132,6 +147,57 @@ pub fn main() {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
+        }
+        if crate::install::restarts() {
+            crate::install::hand_to_copy(&["--instalado".into()]);
+        }
+    }
+}
+
+/// Closes the window of another copy, which first finishes with its files. False if
+/// it is still open after a few seconds.
+fn close_other() -> bool {
+    unsafe {
+        let Ok(old) = FindWindowW(CLASS, None) else {
+            return true;
+        };
+        let _ = PostMessageW(Some(old), WM_CLOSE, WPARAM(0), LPARAM(0));
+        for _ in 0..50 {
+            if !IsWindow(Some(old)).as_bool() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+}
+
+/// From Windows' list of apps. True if it could not be removed.
+fn uninstall(quiet: bool) -> bool {
+    let ask = |text: &str, style: MESSAGEBOX_STYLE| {
+        let style = style | MB_SETFOREGROUND;
+        quiet
+            || unsafe { MessageBoxW(None, &HSTRING::from(text), w!("SharkFiles"), style) } == IDYES
+    };
+    let question = "¿Desinstalar SharkFiles?\n\nTus archivos no se tocan. Si las carpetas se \
+        abrían con SharkFiles, volverán al Explorador de Windows.";
+    if !ask(question, MB_YESNO | MB_ICONQUESTION) {
+        return false;
+    }
+    if !close_other() {
+        ask("Cierra SharkFiles y vuelve a intentarlo.", MB_ICONWARNING);
+        return true;
+    }
+    match crate::install::uninstall() {
+        Ok(()) => {
+            ask("SharkFiles se desinstaló.", MB_ICONINFORMATION);
+            false
+        }
+        Err(e) => {
+            crate::log!("No pude desinstalar el programa: {e}");
+            let text = format!("No pude desinstalarlo del todo.\n\n{}", e.message());
+            ask(&text, MB_ICONERROR);
+            true
         }
     }
 }
@@ -200,7 +266,7 @@ pub fn create() -> Result<HWND> {
     }
 }
 
-fn open(start: Option<PathBuf>) -> Result<()> {
+fn open(start: Option<PathBuf>, fresh: bool) -> Result<()> {
     unsafe {
         let hwnd = create()?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -214,6 +280,11 @@ fn open(start: Option<PathBuf>) -> Result<()> {
         a.go(0, first, false);
         if a.set.dos_carpetas {
             a.set_dual(true);
+        }
+        if fresh {
+            a.say(crate::app::INSTALLED, false);
+        } else if !a.installed && !a.set.sin_instalar {
+            a.panel = Panel::Install;
         }
         let (place, max) = (a.set.ventana, a.set.maximizada);
         APP.with(|c| *c.borrow_mut() = Some(a));

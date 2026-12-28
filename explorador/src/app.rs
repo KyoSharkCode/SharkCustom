@@ -25,6 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 
 pub const TOAST_TIMER: usize = 1;
 
+pub const INSTALLED: &str = "Listo: SharkFiles ya está en tu menú Inicio";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Back,
@@ -60,6 +62,9 @@ pub enum Act {
     Folders(&'static str),
     /// Whether SharkFiles opens folders and Win+E.
     Default(bool),
+    Install,
+    /// "Ahora no" to installing it.
+    NotNow,
     /// The slider for the size of the grid's pictures.
     IconSize,
     FolderColor(usize),
@@ -125,6 +130,8 @@ pub enum Panel {
     },
     Look,
     FolderLook(PathBuf),
+    /// The first start: whether to install it.
+    Install,
 }
 
 #[derive(Default)]
@@ -240,6 +247,7 @@ pub struct App {
     pub band: Option<(usize, f32, f32, f32, f32)>,
     /// Folders and Win+E open here.
     pub is_default: bool,
+    pub installed: bool,
     pub search_focus: bool,
     pub rename: Option<Rename>,
     pub rename_box: Rect,
@@ -305,6 +313,7 @@ impl App {
             press: Press::None,
             band: None,
             is_default: crate::default::is_on(),
+            installed: crate::install::is_installed(),
             search_focus: false,
             rename: None,
             rename_box: Rect::default(),
@@ -1339,6 +1348,23 @@ impl App {
         }
     }
 
+    fn install(&mut self) {
+        self.panel = Panel::None;
+        match crate::install::install() {
+            // The installed copy opens when this window closes.
+            Ok(()) if crate::install::restarts() => {
+                self.save();
+                self.effects.push(Effect::Close);
+            }
+            Ok(()) => self.say(INSTALLED, false),
+            Err(e) => {
+                crate::log!("No pude instalar el programa: {e}");
+                self.say(format!("No pude instalarlo: {}", e.message()), true);
+            }
+        }
+        self.installed = crate::install::is_installed();
+    }
+
     fn make_default(&mut self, on: bool) {
         if on == self.is_default {
             return;
@@ -1427,9 +1453,17 @@ impl App {
             }
             Act::LookMenu => {
                 self.is_default = crate::default::is_on();
+                self.installed = crate::install::is_installed();
                 self.panel = Panel::Look;
             }
             Act::Default(on) => self.make_default(on),
+            Act::Install => self.install(),
+            Act::NotNow => {
+                self.panel = Panel::None;
+                self.set.sin_instalar = true;
+                self.save();
+                self.say("Cuando quieras, está en Ajustes", false);
+            }
             Act::Minimize => self.effects.push(Effect::Minimize),
             Act::Maximize => self.effects.push(Effect::Maximize),
             Act::Close => self.effects.push(Effect::Close),
@@ -1579,6 +1613,10 @@ impl App {
             return self.quick_key(vk, ctrl);
         }
         if !matches!(self.panel, Panel::None) {
+            if vk == VK_RETURN && matches!(self.panel, Panel::Install) {
+                self.install();
+                return true;
+            }
             if vk == VK_ESCAPE {
                 self.panel = Panel::None;
             }

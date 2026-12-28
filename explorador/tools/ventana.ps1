@@ -35,7 +35,7 @@ Set-Content "$dir/guion.txt" "Una prueba con la ventana de verdad." -Encoding ut
 
 $data = Join-Path $env:APPDATA "KyoSumiVT\SharkFiles"
 New-Item -ItemType Directory -Force $data | Out-Null
-Set-Content "$data/ajustes.toml" "ventana = [10, 10, 970, 690]"
+Set-Content "$data/ajustes.toml" "ventana = [10, 10, 970, 690]`nsin_instalar = true"
 
 $p = Start-Process $Exe -ArgumentList $dir -PassThru
 Start-Sleep 4
@@ -124,6 +124,36 @@ Start-Process $dir; Start-Sleep 4
 Check (-not (Open-One)) "las carpetas vuelven al Explorador de Windows"
 Win-E; Shot "28-apagado"
 Check (-not (Open-One)) "Win+E vuelve al Explorador de Windows"
+
+# Installing: the first start asks, and the button in the middle says yes.
+$apps = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SharkFiles"
+$link = Join-Path ([Environment]::GetFolderPath("Programs")) "SharkFiles.lnk"
+$down = "$dir/Descargado.exe"; Copy-Item $Exe $down
+Set-Content "$data/ajustes.toml" "ventana = [10, 10, 970, 690]"
+$p = Start-Process $down -PassThru; Start-Sleep 3
+Get-Process explorer | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+$p.Refresh(); [U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1
+Shot "30-primera-vez"
+Move-To (10 + 485 + 110) (10 + 345 + 126); Button 2; Button 4
+Check ($p.WaitForExit(8000)) "la descargada se cierra al instalar"
+Start-Sleep 3; Shot "31-instalado"
+Check (Open-One) "se abre la copia instalada"
+Check (Test-Path $link) "está en el menú Inicio"
+$item = (New-Object -ComObject Shell.Application).NameSpace("shell:AppsFolder").Items() | Where-Object { $_.Name -eq "SharkFiles" }
+Check ($item) "Windows la cuenta entre las aplicaciones"
+Check ((Get-ItemProperty $apps).DisplayName -eq "SharkFiles") "sale en la lista de apps instaladas"
+Close-One
+Remove-Item $down
+Start-Process "shell:AppsFolder\$($item.Path)"; Start-Sleep 4
+Check (Open-One) "se abre desde la lista de aplicaciones, ya sin el archivo descargado"
+$q = Start-Process $copy -ArgumentList "--predeterminado", "si" -Wait -PassThru
+Check ($q.ExitCode -eq 0) "se puede hacer predeterminada estando instalada"
+# With its window open, as from Windows' own list.
+$q = Start-Process $copy -ArgumentList "--desinstalar", "--silencio" -Wait -PassThru
+Check ($q.ExitCode -eq 0) "se desinstala"
+Check (-not (Test-Path $copy) -and -not (Test-Path $link) -and -not (Test-Path $apps)) "no deja el programa ni el acceso"
+Check ((Reg-State) -eq $before) "al desinstalar, el registro queda como estaba"
+Check (Test-Path "$data/ajustes.toml") "los ajustes se conservan"
 
 Get-Content "$data/ajustes.toml" | Select-Object -First 14
 if (Test-Path "$data/registro.log") { Get-Content "$data/registro.log" -Encoding utf8 }

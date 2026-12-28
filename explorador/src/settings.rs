@@ -24,6 +24,8 @@ pub struct Settings {
     /// x, y, width, height in pixels.
     pub ventana: Option<[i32; 4]>,
     pub maximizada: bool,
+    /// "Ahora no" to installing it: not asked again (it is still in Ajustes).
+    pub sin_instalar: bool,
     pub fijadas: Vec<PathBuf>,
     pub de_paso: Vec<PathBuf>,
     /// Folder looks, by lower-case path.
@@ -50,6 +52,7 @@ impl Default for Settings {
             ultima: String::new(),
             ventana: None,
             maximizada: false,
+            sin_instalar: false,
             fijadas: Vec::new(),
             de_paso: Vec::new(),
             aspecto: BTreeMap::new(),

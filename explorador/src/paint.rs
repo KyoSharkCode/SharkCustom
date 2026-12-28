@@ -1313,6 +1313,10 @@ impl App {
                 };
                 let t = xywh(x, r.top + 14.0, 300.0, 22.0);
                 k.text("Ajustes", 14.0, Weight::Bold, Align::Left, t, th::text(1.0));
+                if !self.installed {
+                    let b = xywh(r.right - 160.0, r.top + 10.0, 142.0, 30.0);
+                    self.button(b, "Instalar la app", true, Act::Install);
+                }
                 let mut y = r.top + 46.0;
                 head("Carpetas", y);
                 y += 24.0;
@@ -1401,7 +1405,59 @@ impl App {
                 self.pill(b, "SharkFiles", None, on, Act::Default(true));
             }
             Panel::FolderLook(path) => self.folder_look_panel(path, w, h, base),
+            Panel::Install => self.install_panel(w, h, base),
         }
+    }
+
+    fn install_panel(&mut self, w: f32, h: f32, base: impl Fn(Rect)) {
+        let k = self.kit.clone();
+        let (pw, ph) = (440.0, 330.0);
+        let r = xywh((w - pw) / 2.0, ((h - ph) / 2.0).max(4.0), pw, ph);
+        k.fill(rect(0.0, 0.0, w, h), 0.0, color(0.0, 0.0, 0.0, 0.35));
+        base(r);
+        self.hit_area(r, Act::Inert);
+        let style = self.set.carpetas.clone();
+        k.with(at(r.left + pw / 2.0 - 66.0, r.top + 18.0), || {
+            folder(&k, &style, th::accent(1.0), icons::symbol(""), 2, &[])
+        });
+        let line = |s: &str, y: f32, size: f32, weight: Weight, c: Color| {
+            let t = xywh(r.left + 20.0, r.top + y, pw - 40.0, 26.0);
+            k.text(s, size, weight, Align::Center, t, c);
+        };
+        let (soft, normal) = (th::soft(1.0), Weight::Normal);
+        line(
+            "¿Instalar SharkFiles?",
+            132.0,
+            18.0,
+            Weight::Bold,
+            th::text(1.0),
+        );
+        line(
+            "Estará en el menú Inicio, en tu cajón de apps",
+            168.0,
+            13.5,
+            normal,
+            soft,
+        );
+        line(
+            "y en la búsqueda, como cualquier otra app.",
+            188.0,
+            13.5,
+            normal,
+            soft,
+        );
+        line(
+            "Después puedes borrar el archivo que descargaste.",
+            218.0,
+            13.5,
+            normal,
+            soft,
+        );
+        let b = xywh(r.left + 20.0, r.bottom - 60.0, 194.0, 42.0);
+        self.button(b, "Ahora no", false, Act::NotNow);
+        let b = xywh(r.right - 214.0, r.bottom - 60.0, 194.0, 42.0);
+        self.button(b, "Instalar", true, Act::Install);
+        self.panel = Panel::Install;
     }
 
     fn folder_look_panel(&mut self, path: std::path::PathBuf, w: f32, h: f32, base: impl Fn(Rect)) {
