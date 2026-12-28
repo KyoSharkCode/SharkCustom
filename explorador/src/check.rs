@@ -420,9 +420,12 @@ fn shots(root: &Path, out: &Path) -> Outcome {
     s.app.go(1, root.join("Descargas"), false);
     s.pick("guion.txt")?;
     s.shot(out, "11-dos-carpetas")?;
+    s.app.size = (970.0, 690.0);
+    s.settle()?;
     s.click(&Act::SortMenu)?;
     s.shot(out, "11b-menu-orden")?;
     s.key(VK_ESCAPE);
+    s.app.size = (1360.0, 850.0);
     s.app.set.dos_carpetas = false;
     let day = 86_400;
     for (n, days) in [
