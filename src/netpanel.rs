@@ -167,7 +167,8 @@ impl NetPanel {
         let (w, h) = self.size();
         match gfx.surface(self.hwnd, w as u32, h as u32) {
             Ok(s) => {
-                gfx.pop_in(&s);
+                let from = crate::winutil::button_point(self.left, self.bottom, self.scale);
+                gfx.grow_in(&s, self.hwnd, from);
                 self.surface = Some(s);
             }
             Err(e) => {
@@ -184,7 +185,8 @@ impl NetPanel {
 
     pub fn close(&mut self, gfx: &Gfx) {
         if let Some(s) = self.surface.take() {
-            gfx.retire(self.hwnd, s);
+            let to = crate::winutil::button_point(self.left, self.bottom, self.scale);
+            gfx.retire_into(self.hwnd, s, to);
         }
         self.hits.clear();
         self.hover = None;

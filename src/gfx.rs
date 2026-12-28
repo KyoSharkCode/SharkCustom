@@ -35,11 +35,18 @@ pub const RETIRE_TIMER: usize = 0x5C01;
 const POP_IN: f32 = 0.18;
 const POP_OUT: f32 = 0.12;
 const SLIDE: f32 = 0.22;
+/// Growing out of a button: the zoom (with its small overshoot) and the fade.
+const GROW_IN: f32 = 0.30;
+const GROW_FADE: f32 = 0.14;
+const GROW_OUT: f32 = 0.16;
+/// Size a growing panel starts from (and shrinks back to).
+const GROW_FROM: f32 = 0.55;
 
 fn out_time(m: Motion) -> std::time::Duration {
     std::time::Duration::from_secs_f32(match m {
         Motion::Pop => POP_OUT,
         Motion::Slide(..) => SLIDE,
+        Motion::Grow(..) => GROW_OUT,
     })
 }
 
@@ -50,6 +57,9 @@ pub enum Motion {
     Pop,
     /// Slide by (dx, dy) px while fading (bars and island into the screen edge).
     Slide(f32, f32),
+    /// Grow out of (and shrink back into) a point, in the surface's own pixels:
+    /// panels coming out of the button that opened them.
+    Grow(f32, f32),
 }
 
 pub struct Surface {
@@ -126,6 +136,17 @@ impl Gfx {
     /// Comes in from (dx, dy) px away (e.g. from behind the screen edge).
     pub fn slide_in(&self, s: &Surface, dx: f32, dy: f32) {
         let _ = self.pop(s, true, Motion::Slide(dx, dy));
+    }
+
+    /// Grows out of the screen point `from` (the button that opened the panel).
+    pub fn grow_in(&self, s: &Surface, hwnd: HWND, from: (i32, i32)) {
+        let _ = self.pop(s, true, grow_motion(s, hwnd, from));
+    }
+
+    /// Shrinks back into the screen point `to` while fading out.
+    pub fn retire_into(&self, hwnd: HWND, s: Surface, to: (i32, i32)) {
+        let m = grow_motion(&s, hwnd, to);
+        self.retire_with(hwnd, s, m);
     }
 
     /// Closes a panel with a short fade; the window is hidden and the surface
@@ -223,6 +244,49 @@ impl Gfx {
                 s.visual.SetTransform(None::<&IDCompositionTransform>)?;
                 s.visual.SetOffsetX(&curve(dx * a, dx * b, SLIDE)?)?;
                 s.visual.SetOffsetY(&curve(dy * a, dy * b, SLIDE)?)?;
+                return d.Commit();
+            }
+            if let Motion::Grow(ox, oy) = motion {
+                let fx = d.CreateEffectGroup()?;
+                let scale = d.CreateScaleTransform()?;
+                scale.SetCenterX2(ox)?;
+                scale.SetCenterY2(oy)?;
+                let k = d.CreateAnimation()?;
+                if show {
+                    fx.SetOpacity(&curve(0.0, 1.0, GROW_FADE)?)?;
+                    // Ease out a little past full size, then settle: a soft bounce.
+                    let (over, t1) = (1.025, GROW_IN * 0.65);
+                    let dv = over - GROW_FROM;
+                    k.AddCubic(
+                        0.0,
+                        GROW_FROM,
+                        3.0 * dv / t1,
+                        -3.0 * dv / (t1 * t1),
+                        dv / (t1 * t1 * t1),
+                    )?;
+                    let (dv2, t2) = (1.0 - over, GROW_IN - t1);
+                    // Smoothstep from the overshoot back to 1.
+                    k.AddCubic(
+                        t1 as f64,
+                        over,
+                        0.0,
+                        3.0 * dv2 / (t2 * t2),
+                        -2.0 * dv2 / (t2 * t2 * t2),
+                    )?;
+                    k.End(GROW_IN as f64, 1.0)?;
+                } else {
+                    fx.SetOpacity(&curve(1.0, 0.0, GROW_OUT)?)?;
+                    let dv = GROW_FROM - 1.0;
+                    let t = GROW_OUT;
+                    k.AddCubic(0.0, 1.0, 0.0, dv / (t * t), 0.0)?;
+                    k.End(t as f64, GROW_FROM)?;
+                }
+                scale.SetScaleX(&k)?;
+                scale.SetScaleY(&k)?;
+                s.visual.SetEffect(&fx)?;
+                s.visual.SetTransform(&scale)?;
+                s.visual.SetOffsetX2(0.0)?;
+                s.visual.SetOffsetY2(0.0)?;
                 return d.Commit();
             }
             let secs = if show { POP_IN } else { POP_OUT };
@@ -547,4 +611,16 @@ pub mod th {
     pub fn bad(a: f32) -> D2D1_COLOR_F {
         c(theme::get().bad, a)
     }
+}
+
+/// The screen point `p` in `hwnd`'s client pixels, kept on the surface.
+fn grow_motion(s: &Surface, hwnd: HWND, p: (i32, i32)) -> Motion {
+    let mut r = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r);
+    }
+    Motion::Grow(
+        ((p.0 - r.left) as f32).clamp(0.0, s.w as f32),
+        ((p.1 - r.top) as f32).clamp(0.0, s.h as f32),
+    )
 }

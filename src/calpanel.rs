@@ -34,6 +34,8 @@ pub enum Act {
 }
 
 pub struct CalPanel {
+    /// Button the calendar grows out of (screen pixels).
+    origin: (i32, i32),
     pub hwnd: HWND,
     surface: Option<Surface>,
     scale: f32,
@@ -52,6 +54,7 @@ impl CalPanel {
             shown: (2026, 1),
             hits: Vec::new(),
             hover: None,
+            origin: (0, 0),
         }
     }
 
@@ -66,12 +69,14 @@ impl CalPanel {
         self.shown = (t.wYear as i32, t.wMonth as u32);
         let (w, h) = ((W * scale).round() as i32, (H * scale).round() as i32);
         let (x, y) = crate::winutil::beside(left, bottom, w, h);
+        // The clock is tall: grow out of its middle.
+        self.origin = (left, bottom - (40.0 * scale).round() as i32);
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
         match gfx.surface(self.hwnd, w as u32, h as u32) {
             Ok(s) => {
-                gfx.pop_in(&s);
+                gfx.grow_in(&s, self.hwnd, self.origin);
                 self.surface = Some(s);
             }
             Err(e) => {
@@ -89,7 +94,7 @@ impl CalPanel {
 
     pub fn close(&mut self, gfx: &Gfx) {
         if let Some(s) = self.surface.take() {
-            gfx.retire(self.hwnd, s);
+            gfx.retire_into(self.hwnd, s, self.origin);
         }
         self.hits.clear();
         self.hover = None;
