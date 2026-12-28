@@ -3,14 +3,19 @@
 
 mod calendar;
 mod config;
+mod drawer;
+mod events;
 mod gamemode;
 mod layout;
 mod log;
+mod quick;
 mod search;
 mod settingsmodel;
 mod theme;
 mod traydata;
 
+#[cfg(windows)]
+mod ai;
 #[cfg(windows)]
 mod appbar;
 #[cfg(windows)]
@@ -51,6 +56,8 @@ mod pill;
 mod previewpanel;
 #[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod secret;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
@@ -140,6 +147,10 @@ mod app {
     const WM_APP_MEDIA: u32 = WM_APP + 11;
     const WM_APP_WALLPAPER: u32 = WM_APP + 12;
     const WM_APP_MENU_DONE: u32 = WM_APP + 13;
+    /// Claude answered the calendar's AI bar.
+    const WM_APP_AI: u32 = WM_APP + 14;
+    /// Claude wrote the drawer's note of the day.
+    const WM_APP_NOTE: u32 = WM_APP + 15;
     /// Mirrors "taskbar hidden and not peeking" for the event hook, which can't borrow the app.
     static TASKBAR_HIDDEN: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
@@ -248,6 +259,12 @@ mod app {
         /// The launcher's own pinned list and its loaded apps.
         lpins: Vec<Pin>,
         lapps: Vec<PinnedApp>,
+        /// Calendar events (`eventos.toml`).
+        events: crate::events::Events,
+        /// Last minute (absolute, local) checked for reminders.
+        remind_checked: i64,
+        ai_slot: crate::ai::Slot,
+        note_slot: crate::ai::Slot,
     }
 
     impl Drop for App {
@@ -406,6 +423,10 @@ mod app {
             pins,
             lpins,
             lapps,
+            events: load_events(),
+            remind_checked: now_abs(),
+            ai_slot: Default::default(),
+            note_slot: Default::default(),
         };
         app.gpu = if app.cfg.modo_juego.umbral_gpu > 0 {
             GpuSampler::new()
@@ -1291,7 +1312,7 @@ mod app {
                 });
             }
             if let Some(c) = &mut self.calendar {
-                c.open(&self.gfx, left, bottom, scale);
+                c.open(&self.gfx, left, bottom, scale, &self.events);
             }
         }
 
@@ -1798,6 +1819,92 @@ mod app {
             }
             if let Some(i) = &mut self.island {
                 i.minute(&self.gfx);
+            }
+            self.check_reminders();
+            if let Some(c) = &mut self.calendar
+                && c.is_open()
+            {
+                // The red "now" line moves.
+                c.draw(&self.gfx, &self.events);
+            }
+        }
+
+        /// Shows the reminders due since the last check on the island (not while gaming
+        /// or streaming: then nothing interrupts).
+        fn check_reminders(&mut self) {
+            let now = now_abs();
+            let from = self.remind_checked.max(now - 30);
+            self.remind_checked = now;
+            let due: Vec<(String, i64)> = self
+                .events
+                .due(from, now)
+                .into_iter()
+                .map(|e| (e.title.clone(), e.start_abs() - now))
+                .collect();
+            let Some((title, mins)) = due.into_iter().next() else {
+                return;
+            };
+            // With OBS the island is kept out of the capture, so only Kyo sees it; if
+            // that setting is off, it would show on stream: stay quiet.
+            let hidden_from_obs = self.cfg.modo_juego.ocultar_en_captura_con_obs;
+            let quiet = self.status.as_ref().is_some_and(|s| {
+                s.sleeping_monitor.is_some() || (s.obs && !hidden_from_obs)
+            });
+            if quiet {
+                crate::log!("Aviso del calendario sin mostrar (juego u OBS)");
+                return;
+            }
+            let text = if mins <= 0 {
+                format!("Ahora: {title}")
+            } else {
+                format!("En {mins} min: {title}")
+            };
+            if let Some(i) = &mut self.island {
+                i.flash_reminder(&self.gfx, text);
+            }
+        }
+
+        fn save_events(&mut self) {
+            if let Err(e) = std::fs::write(events_path(), self.events.to_toml()) {
+                crate::log!("No pude guardar los eventos: {e}");
+            }
+        }
+
+        /// The calendar's AI bar sent something: ask Claude, if there is a key.
+        fn ask_claude(&mut self, request: String) {
+            let Some(key) = crate::secret::load() else {
+                if let Some(c) = &mut self.calendar {
+                    c.set_note(
+                        &self.gfx,
+                        "Para usar la IA, pon tu clave de Claude en Ajustes › General.",
+                        &self.events,
+                    );
+                }
+                return;
+            };
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let today = (t.wYear as i32, t.wMonth as u32, t.wDay as u32);
+            let user = crate::events::ai_user_message(
+                today,
+                t.wHour as u32 * 60 + t.wMinute as u32,
+                &self.events,
+                &request,
+            );
+            crate::ai::ask_calendar(key, user, self.ai_slot.clone(), main_hwnd(), WM_APP_AI);
+        }
+
+        fn calendar_outcome(&mut self, out: crate::calpanel::Outcome) {
+            use crate::calpanel::Outcome;
+            match out {
+                Outcome::None => {}
+                Outcome::Changed => {
+                    self.save_events();
+                    if let Some(l) = &mut self.launcher {
+                        l.draw(&self.gfx, &self.lapps);
+                    }
+                }
+                Outcome::Ask(text) => self.ask_claude(text),
+                Outcome::Close => self.close_calendar(),
             }
         }
 
@@ -2861,6 +2968,15 @@ mod app {
                 with_app(|a| a.toggle_launcher());
                 LRESULT(0)
             }
+            WM_APP_AI => {
+                with_app(|a| {
+                    let result = a.ai_slot.lock().ok().and_then(|mut g| g.take());
+                    if let (Some(r), Some(c)) = (result, &mut a.calendar) {
+                        c.ai_result(&a.gfx, r, &a.events);
+                    }
+                });
+                LRESULT(0)
+            }
             WM_APP_INDEX => {
                 with_app(|a| {
                     if let Some(l) = &mut a.launcher {
@@ -3618,6 +3734,27 @@ mod app {
         LRESULT(1)
     }
 
+    fn events_path() -> std::path::PathBuf {
+        config::data_dir().join("eventos.toml")
+    }
+
+    fn load_events() -> crate::events::Events {
+        let text = std::fs::read_to_string(events_path()).unwrap_or_default();
+        let ev = crate::events::Events::from_toml(&text);
+        if !ev.list.is_empty() {
+            crate::log!("Calendario: {} eventos", ev.list.len());
+        }
+        ev
+    }
+
+    /// Local time now, in minutes since 1970-01-01 (as events count it).
+    fn now_abs() -> i64 {
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        crate::events::days_from_civil((t.wYear as i32, t.wMonth as u32, t.wDay as u32)) * 1440
+            + t.wHour as i64 * 60
+            + t.wMinute as i64
+    }
+
     /// Puts text on the clipboard.
     fn copy_text(text: &str) -> bool {
         use windows::Win32::System::DataExchange::*;
@@ -3783,8 +3920,24 @@ mod app {
                 }
                 LRESULT(0)
             }
-            WM_KEYDOWN if wp.0 == 0x1B => {
-                with_app(|a| a.close_calendar());
+            WM_KEYDOWN => {
+                let out = with_app(|a| {
+                    a.calendar
+                        .as_mut()
+                        .map(|c| c.on_key(&a.gfx, wp.0 as u16, &mut a.events))
+                })
+                .flatten();
+                if let Some(out) = out {
+                    with_app(|a| a.calendar_outcome(out));
+                }
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                with_app(|a| {
+                    if let Some(c) = &mut a.calendar {
+                        c.on_char(&a.gfx, wp.0 as u32, &a.events);
+                    }
+                });
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -3800,7 +3953,7 @@ mod app {
                 }
                 with_app(|a| {
                     if let Some(c) = &mut a.calendar {
-                        c.hover(&a.gfx, x, y);
+                        c.hover(&a.gfx, x, y, &a.events);
                     }
                 });
                 LRESULT(0)
@@ -3808,29 +3961,37 @@ mod app {
             WM_MOUSELEAVE => {
                 with_app(|a| {
                     if let Some(c) = &mut a.calendar {
-                        c.hover(&a.gfx, -1, -1);
+                        c.hover(&a.gfx, -1, -1, &a.events);
                     }
                 });
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xffff) as i16 as i32;
+                // The wheel comes with screen coordinates.
+                let (sx, sy) = lparam_point(lp.0);
+                let mut pt = POINT { x: sx, y: sy };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
                 with_app(|a| {
                     if let Some(c) = &mut a.calendar {
-                        c.wheel(&a.gfx, delta);
+                        c.wheel(&a.gfx, pt.x, pt.y, delta, &mut a.events);
                     }
                 });
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
                 let (x, y) = lparam_point(lp.0);
-                with_app(|a| {
-                    if let Some(c) = &mut a.calendar
-                        && let Some(act) = c.act_at(x, y)
-                    {
-                        c.act(&a.gfx, act);
-                    }
-                });
+                let out = with_app(|a| {
+                    let c = a.calendar.as_mut()?;
+                    let act = c.act_at(x, y)?;
+                    Some(c.act(&a.gfx, act, &mut a.events))
+                })
+                .flatten();
+                if let Some(out) = out {
+                    with_app(|a| a.calendar_outcome(out));
+                }
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
