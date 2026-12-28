@@ -12,6 +12,7 @@ use crate::settings::{self, Look, Settings};
 use crate::shell;
 use crate::theme;
 use crate::worker::{self, Done, Drive, Mail, Pool, Preview, ThumbKey, Watch};
+use crate::zips::{self, Job};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -84,6 +85,7 @@ pub enum Act {
     Mute,
     QuickCopy,
     QuickOpen,
+    QuickExtract,
     QuickClose,
 }
 
@@ -112,6 +114,9 @@ pub enum Cmd {
     Paste,
     Rename,
     Shelf,
+    ExtractHere,
+    ExtractFolder,
+    Pack,
     Pin,
     FolderLook,
     Trash,
@@ -639,6 +644,7 @@ impl App {
             }
             Done::Drives(v) => self.drives = v,
             Done::Op(o) => self.op_done(o),
+            Done::Zip(z) => self.zip_done(z),
         }
     }
 
@@ -653,11 +659,65 @@ impl App {
         }
     }
 
-    fn op_done(&mut self, o: ops::Outcome) {
+    /// One of the operations in the background is over.
+    fn ended(&mut self) {
         self.running = self.running.saturating_sub(1);
         if self.running == 0 && self.closing {
             self.effects.push(Effect::Close);
         }
+    }
+
+    fn reread(&mut self) {
+        worker::drives_async(&self.mail);
+        self.read(0);
+        if self.set.dos_carpetas {
+            self.read(1);
+        }
+    }
+
+    fn zip_done(&mut self, z: zips::Finished) {
+        self.ended();
+        if let Some(p) = z.made.filter(|p| p.exists()) {
+            for pane in &mut self.panes {
+                if p.parent().is_some_and(|d| model::same_path(d, &pane.path)) {
+                    pane.select = Some((p.clone(), false));
+                }
+            }
+        }
+        self.reread();
+        if let Some(e) = z.error {
+            // Without the text: it could carry a name.
+            crate::log!("Un zip no se pudo completar");
+            self.say(e.text(), true);
+            return;
+        }
+        if z.cancelled {
+            self.say("Cancelado: lo que ya tenías se quedó como estaba", false);
+            return;
+        }
+        let extract = matches!(z.job, Job::Extract { .. });
+        let done = if extract {
+            "Zip extraído"
+        } else {
+            "Zip creado"
+        };
+        if z.skipped == 0 {
+            self.say(done, false);
+            return;
+        }
+        let n = model::count_text(z.skipped, "elemento", "elementos");
+        self.say(
+            if extract {
+                format!("{done}, sin {n} con enlaces o rutas no seguras")
+            } else {
+                format!("{done}, sin {n} que eran enlaces a otro sitio")
+            },
+            true,
+        );
+    }
+
+    fn op_done(&mut self, o: ops::Outcome) {
+        self.ended();
         if let Op::Move(..) | Op::Rename(..) | Op::Trash(..) = &o.op {
             // Whatever left its place leaves the shelf too.
             let before = self.set.de_paso.len();
@@ -666,11 +726,7 @@ impl App {
                 self.save();
             }
         }
-        worker::drives_async(&self.mail);
-        self.read(0);
-        if self.set.dos_carpetas {
-            self.read(1);
-        }
+        self.reread();
         if let Some(e) = o.error {
             crate::log!("Una operación con archivos falló: {e}");
             self.say(format!("No se pudo completar: {e}"), true);
@@ -705,6 +761,32 @@ impl App {
     fn start(&mut self, op: Op) {
         self.running += 1;
         ops::run_async(&self.mail, op);
+    }
+
+    fn zip(&mut self, job: Job) {
+        self.running += 1;
+        zips::run_async(&self.mail, job);
+    }
+
+    fn extract(&mut self, folder: bool) {
+        let zips = self.selected_paths();
+        self.zip(Job::Extract { zips, folder });
+    }
+
+    /// The selection in a zip next to it.
+    fn pack(&mut self) {
+        let v = self.selected();
+        let dir = self.panes[self.active].path.clone();
+        let name = match &v[..] {
+            [] => return,
+            [e] => e.name[..model::stem_len(&e.name, e.is_dir())].to_string(),
+            _ => dir.file_name().map_or_else(
+                || "Comprimido".to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+        };
+        let items = v.into_iter().map(|e| e.path).collect();
+        self.zip(Job::Pack { items, dir, name });
     }
 
     /// Copies or moves, leaving out what makes no sense.
@@ -1058,6 +1140,15 @@ impl App {
                 v.push(item("Abrir con…", "", Cmd::OpenWith));
             }
             v.push(item("Vista rápida", "Espacio", Cmd::Quick));
+            if sel.iter().all(|e| !e.is_dir() && model::is_zip(&e.name)) {
+                v.push(group(item("Extraer aquí", "", Cmd::ExtractHere)));
+                let label = if one {
+                    "Extraer en su carpeta"
+                } else {
+                    "Extraer cada uno en su carpeta"
+                };
+                v.push(item(label, "", Cmd::ExtractFolder));
+            }
             v.push(group(item("Dejar de paso", "Ctrl+D", Cmd::Shelf)));
             v.push(item("Cortar", "Ctrl+X", Cmd::Cut));
             v.push(item("Copiar", "Ctrl+C", Cmd::Copy));
@@ -1078,6 +1169,7 @@ impl App {
                     Cmd::Pin,
                 ));
             }
+            v.push(item("Comprimir en zip", "", Cmd::Pack));
             v.push(item("Enviar a la papelera", "Supr", Cmd::Trash));
             if one {
                 v.push(group(item("Propiedades", "", Cmd::Properties)));
@@ -1159,6 +1251,9 @@ impl App {
                 let v = self.selected_paths();
                 self.shelve(v);
             }
+            Cmd::ExtractHere => self.extract(false),
+            Cmd::ExtractFolder => self.extract(true),
+            Cmd::Pack => self.pack(),
             Cmd::Pin => {
                 if let Some(e) = first {
                     if self.pinned(&e.path) {
@@ -1688,6 +1783,14 @@ impl App {
             Act::QuickOpen => {
                 if let Some(q) = self.quick.take() {
                     self.open(q.entry);
+                }
+            }
+            Act::QuickExtract => {
+                if let Some(q) = self.quick.take() {
+                    self.zip(Job::Extract {
+                        zips: vec![q.entry.path],
+                        folder: true,
+                    });
                 }
             }
             Act::QuickClose => self.quick = None,

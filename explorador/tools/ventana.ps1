@@ -109,6 +109,24 @@ Key " "; Start-Sleep 1; Key "p"; Start-Sleep 2; Shot "23f-audio"
 Start-Sleep 3; Shot "23g-sin-sonido"
 Key " "; Start-Sleep 1
 Check (Free $wav) "al cerrar la vista, el audio queda libre"
+
+# A zip with a file that is already here: Windows asks before replacing it.
+$z = "$dir\zip"; New-Item -ItemType Directory $z | Out-Null
+Set-Content "$z/guion.txt" "La del zip" -Encoding utf8
+Compress-Archive "$z/guion.txt" "$dir\Destino\muestra.zip"; Start-Sleep 2
+function Menu-Item($dy) {
+  Move-To ($c + $step) $y; Button 8; Button 16; Start-Sleep 1
+  Move-To ($c + $step + 40) ($y + $dy); Start-Sleep -Milliseconds 300
+}
+Menu-Item 127; Shot "23h-menu-zip"; Button 2; Button 4; Start-Sleep 3
+Shot "23i-ya-existe"
+Check (-not (Test-Path "$dir/Destino/muestra")) "extraer aquí no crea carpeta"
+Key "{ESC}"; Start-Sleep 2; Shot "23j-cancelado"
+Check ((Get-Content "$dir/Destino/guion.txt") -like "Una prueba*") "no reemplaza sin preguntar"
+Check (-not (Get-ChildItem "$dir/Destino" -Force -Filter ".sharkfiles*")) "no deja restos al cancelar"
+Menu-Item 159; Button 2; Button 4; Start-Sleep 3
+Check ((Get-Content "$dir/Destino/muestra/guion.txt") -eq "La del zip") "extrae en su carpeta"
+Shot "23k-extraido"
 Start-Sleep 3
 
 $p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds

@@ -38,6 +38,11 @@ impl Kind {
     }
 }
 
+/// The kind of file the app itself extracts.
+pub fn is_zip(name: &str) -> bool {
+    extension(name) == "zip"
+}
+
 pub fn extension(name: &str) -> String {
     match name.rfind('.') {
         Some(i) if i > 0 => name[i + 1..].to_lowercase(),

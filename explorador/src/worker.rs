@@ -77,6 +77,8 @@ pub enum Done {
     Drives(Vec<Drive>),
     /// A copy, move, rename or delete ended.
     Op(crate::ops::Outcome),
+    /// A zip was extracted or made.
+    Zip(crate::zips::Finished),
 }
 
 #[derive(Clone)]
@@ -473,6 +475,11 @@ pub fn preview(e: &Entry, max: u32) -> Preview {
         && let Some((text, cut)) = read_text(&e.path, TEXT_MAX)
     {
         return Preview::Text { text, cut };
+    }
+    if model::is_zip(&e.name)
+        && let Some(text) = crate::zips::listing(&e.path)
+    {
+        return Preview::Text { text, cut: false };
     }
     match thumbnail(&e.path, max.min(1024), e.kind == Kind::App) {
         Some(p) => Preview::Thumb(p),

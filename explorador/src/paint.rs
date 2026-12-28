@@ -1695,15 +1695,22 @@ impl App {
                 self.icon_button(b, icons::CLOSE, 14.0, true, Act::QuickClose);
                 x -= 8.0 + 84.0;
                 self.button(xywh(x, y, 84.0, 40.0), "Abrir", false, Act::QuickOpen);
-                let copy = match &q.shown {
+                let zip = model::is_zip(&q.entry.name);
+                let main = match &q.shown {
+                    Shown::Text if zip => Some("Extraer"),
                     Shown::Image(..) => Some("Copiar imagen"),
                     Shown::Text if q.sel.0 != q.sel.1 => Some("Copiar selección"),
                     Shown::Text => Some("Copiar todo"),
                     _ => None,
                 };
-                if let Some(c) = copy {
+                if let Some(c) = main {
                     x -= 8.0 + 152.0;
-                    self.button(xywh(x, y, 152.0, 40.0), c, true, Act::QuickCopy);
+                    let act = if zip {
+                        Act::QuickExtract
+                    } else {
+                        Act::QuickCopy
+                    };
+                    self.button(xywh(x, y, 152.0, 40.0), c, true, act);
                 }
                 let line = rect(r.left + PAD + 2.0, y, x - 14.0, y + 22.0);
                 k.text(
@@ -1736,7 +1743,7 @@ impl App {
         }
         let prose = matches!(
             model::extension(&q.entry.name).as_str(),
-            "txt" | "md" | "srt" | "vtt" | "rtf"
+            "txt" | "md" | "srt" | "vtt" | "rtf" | "zip"
         );
         let (font, size) = if prose { (FONT, 15.0) } else { (MONO, 14.0) };
         q.layout = self.kit.layout(&q.text, font, size, w).ok().map(|l| (w, l));
