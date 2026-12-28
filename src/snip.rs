@@ -392,6 +392,10 @@ impl Card {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.surface.is_some()
+    }
+
     fn px(&self, v: f32) -> f32 {
         (v * self.scale).round()
     }

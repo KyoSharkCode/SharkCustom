@@ -154,15 +154,7 @@ impl Switcher {
         let y = work.top + ((work.bottom - work.top) - hi) / 2;
         self.unregister();
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                x,
-                y,
-                wi,
-                hi,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, wi, hi, SWP_NOACTIVATE);
         }
         match &mut self.surface {
             Some(s) => {
@@ -171,24 +163,34 @@ impl Switcher {
             None => match gfx.surface(self.hwnd, wi as u32, hi as u32) {
                 Ok(s) => self.surface = Some(s),
                 Err(e) => {
+                    // Never leave an empty window up: it would catch the clicks.
                     crate::log!("No pude crear el Alt+Tab: {e}");
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd, SW_HIDE);
+                    }
                     return;
                 }
             },
         }
         self.draw(gfx);
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
         self.register();
     }
 
     /// Hides the panel (or forgets it, if it never showed).
-    pub fn hide(&mut self, gfx: &Gfx) {
+    pub fn hide(&mut self, _gfx: &Gfx) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_SHOW);
         }
         self.active = false;
         self.unregister();
-        if let Some(s) = self.surface.take() {
-            gfx.retire(self.hwnd, s);
+        // Gone at once, like Windows' own: the window must not linger over the
+        // middle of the screen, where it would catch clicks meant for others.
+        self.surface = None;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
         self.cards.clear();
         self.hits.clear();
