@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -152,6 +153,10 @@ pub fn main() {
         if crate::install::restarts() {
             crate::install::hand_to_copy(&["--instalado".into()]);
         }
+        // Everything is saved and no file is half done. Leaving the usual way waits
+        // for the libraries that the shell loaded, and once in a while one of them
+        // never answers: the window was gone but the program stayed.
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
 }
 
