@@ -366,6 +366,7 @@ mod app {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         crate::log!("SharkCustom {} iniciado", env!("CARGO_PKG_VERSION"));
+        crate::autostart::repair();
         let (cfg, err) = Config::load();
         if let Some(e) = err {
             crate::log!("{e}");
